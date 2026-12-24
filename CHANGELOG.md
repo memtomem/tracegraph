@@ -6,7 +6,7 @@ The **artifact** schema version and the **report**/**review-candidate** JSON sch
 separate contracts from this version number; changes to any of them are called out
 explicitly.
 
-## Unreleased
+## 0.11.0 - 2026-12-25
 
 ### Changed
 
@@ -55,6 +55,13 @@ explicitly.
     passes. `diff` reports the renamed execution steps (`--structure` does not), and
     `analyze --baseline` reports the run's ten steps as missing on one side and new on the
     other, with one more `tool-failure` match.
+  - **A CI gate can answer differently on the same exports.** `check` on two raw exports now
+    decides rules it could not decide before. On two real exports,
+    `pattern-not-increased:tool-failure` for a run with a failed call against a run without one
+    went from `INSUFFICIENT_EVIDENCE` (exit 3) to `FAIL` (exit 1), and for the failed run against
+    itself from exit 3 to `PASS` (exit 0). `summarize tool-failure` on such a run goes from no
+    match (exit 1) to a group (exit 0), and `export-incident-memo` names the failed step
+    `step_5_tool` instead of `step_5_chain` and lists the `tool-failure` pattern.
   - **`export-review-candidates tool-failure` can now refuse such a run.** A failed Claude Code
     tool call matches the preset, so a run that gave the empty report (exit 0) is refused
     (exit 2, nothing written): with `has no run_id` when the trace carries no
@@ -62,7 +69,7 @@ explicitly.
     with `without a server-qualified tool_key`, and an unnamed one with
     `an unnamed or non-TOOL endpoint`. With a run ID and a `server::tool` name that meet the
     candidate schema, that `tool_name` is the candidate's `tool_key`. A run without a failed tool call still gives the
-    empty report.
+    empty report, unless the command refuses its inputs, as `--strict` now can (#204, below).
   - **A tool step's name is the `tool_name` attribute, not the span name.** The artifact
     stores it as sent, also under `--redact-errors`, and `inspect`, `explain`, `query` and
     `diff` print it unredacted. For an MCP tool it holds the server name
@@ -82,8 +89,9 @@ explicitly.
   another name (a hardlink): a.json`. In 0.10.0 it was left out silently, also under
   `--strict`, so the report covered fewer traces than the directory held. In 0.9.1 it was
   loaded. `--strict` now refuses it, exit 2, after any skipped-file refusal and before
-  anything is written. The warning is printed even when the command then fails on another
-  input, such as an `--out` that is also named on the command line.
+  anything is written. The warning is printed when the command then fails on an input
+  it reaches later, such as an `--out` that is also named on the command line; inputs are
+  read in the order given, so one that fails first hides it.
 
   A file is reported only when it has more than one name on disk (a link count of 2 or more)
   and the scanned name is in another directory than `--out`. Directories are compared, never
@@ -97,7 +105,7 @@ explicitly.
 ### Fixed
 
 - **`ingest --sqlite` refuses msgpack values nested more than 1024 containers or 128 extensions
-  deep, down from 2048 and 256.** ormsgpack 1.13 uses more C stack per level than the 1.12.2 the
+  deep, down from 2048 and 256** (GHSA-p537-6gx2-cw8p). ormsgpack 1.13 uses more C stack per level than the 1.12.2 the
   old limits were measured with: on 1.13.1 a crafted value just inside them needed up to 1.5 MiB,
   so reading it on a 1 MiB thread could still kill the process, which 0.10.0 said it would not.
   On an 8 MiB stack, the usual size for the CLI's main thread on macOS and Linux, such values
@@ -123,13 +131,16 @@ explicitly.
   thread id, while the saver reads each checkpoint's writes by the thread id stored with it.
   When the `checkpoints` thread column compares case-insensitively and the stored id differs
   in case from the requested one, a too-deep JSON write went unchecked, and the saver's own
-  `json` decided: Python 3.12 and 3.13 reported `cannot be decoded (RecursionError)` and 3.14
-  parsed it and reported no checkpoints for that thread (exit 2 either way). Bodies and writes
+  `json` decided: Python 3.12 and 3.13 reported `cannot be decoded (RecursionError)` for one too
+  deep for that parser (10,001 levels; 9,001 were parsed), and a write that parsed, as any did on
+  3.14, ended in no checkpoints for that thread (exit 2 either way). Bodies and writes
   are now measured in the serializer, as msgpack values already are, and refused as
   `checkpoint history cannot be decoded (JSON nesting too deep)` on every interpreter.
   Checkpoint metadata, which the saver parses outside the serializer, is covered by #207
   above. A thread holding both a too-deep msgpack value and a too-deep JSON body or write
-  now reports whichever the saver decodes first; before, the JSON one was always reported.
+  now reports whichever the saver decodes first; before, a JSON one that the SQL check had selected was always reported.
+  A too-deep write that only that check selected, because its ids differ in case from the
+  checkpoint's, no longer refuses the thread: the saver never reads it.
 
 ## 0.10.0 - 2026-11-14
 
