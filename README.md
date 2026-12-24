@@ -435,9 +435,18 @@ What the exports measured look like, and what follows from it:
 
 - **Their edges are containment.** They carry no cause beyond the span parent, so every edge
   has origin `span_parent_fallback`, and `analyze` lists each failure as a candidate to
-  investigate rather than as propagated from another. Patterns match along those edges like
+  investigate rather than as propagated from another. One pair is shown as one entry in the
+  terminal: when a request fails, Claude Code marks the interaction around it failed too, so
+  the interaction is listed under the request as "also marked failed", with its own step id
+  and `explain` command. That needs exactly one failed request directly inside the
+  interaction, no recorded cause of that request but the interaction around it, and no error
+  message on the interaction, which could be a failure of its own; `--redact-errors` removes
+  messages, so for a redacted artifact the message is not checked. Steps are matched by name
+  and kind, so OpenInference spans with the same ones are joined too; Phoenix input never
+  is. The JSON report lists both as primary failures. Patterns match along those edges like
   any others: `tool-retry-failure` needs a `retry:` marker step, which these exports do not
-  hold, while the repetition heuristics can match calls of one tool nested inside each other.
+  hold, while the repetition heuristics can match calls of one tool nested inside each
+  other.
 - **Their span links point elsewhere.** Each request span links to a span of another trace.
   tracegraph records no cause for such a link and says so at ingest
   (`otlp.foreign_trace_link`); a link to another span present in the same trace is a cause, as

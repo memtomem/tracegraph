@@ -22,7 +22,7 @@ from tracegraph import artifact
 from tracegraph.adapters import OTLPSpanAdapter, PhoenixExportAdapter
 from tracegraph.adapters.otlp_spans import UNREADABLE_COST
 from tracegraph.analysis import PRESETS
-from tracegraph.analysis.diagnose import analyze
+from tracegraph.analysis.diagnose import analyze, dumps
 from tracegraph.analysis.patterns import find_matches
 from tracegraph.cli import app
 from tracegraph.model import EdgeOrigin, RawTrace, Step, StepKind
@@ -914,6 +914,182 @@ def test_nested_calls_of_one_tool_match_the_repeat_heuristic_through_containment
     heuristic = PRESETS["tool-repeat-failure-heuristic"]
     assert find_matches(nested(BASH), heuristic) == [["a", "b"]]
     assert find_matches(nested({}), heuristic) == []
+
+
+FAILED = {"code": 2}
+LIMITED = {"code": 2, "message": "rate_limit"}
+JOINED = "enclosing step is also marked failed"
+
+
+def _turn(*inside: dict, status: dict = FAILED) -> dict:
+    """An interaction ``i``, failed without a message unless told otherwise, and its spans."""
+    return _doc(_cc("i", None, "interaction", status=status), *inside)
+
+
+def _failed_request(sid: str, **kwargs) -> dict:
+    return _cc(sid, "i", "llm_request", status=LIMITED, **kwargs)
+
+
+def _listed(output: str) -> tuple[list[list[str]], list[str]]:
+    """The step ids of each failure entry, and those ``explain`` is suggested for."""
+    entries: list[list[str]] = []
+    for line in output.split("Repeated behavior")[0].splitlines():
+        if line.startswith("  ✗ "):
+            entries.append([])
+        elif line.startswith("    step_id: "):
+            entries[-1].append(json.loads(line.removeprefix("    step_id: ")))
+    commands = [line.split() for line in output.splitlines() if "tracegraph explain -- " in line]
+    return entries, [command[-1] for command in commands]
+
+
+def test_a_failed_request_and_its_interaction_are_one_entry(tmp_path):
+    stored = _artifact(tmp_path, _turn(_failed_request("r")), "run")
+    out = tmp_path / "report.json"
+    for source in (tmp_path / "run.otlp", stored):
+        result = _cli("analyze", source, "--json-out", out, "--limit", 1)
+        assert result.exit_code == 0, result.output
+        assert _listed(result.output) == ([["r", "i"]], ["r", "i"])
+        assert result.output.count(JOINED) == 1
+        assert "2 steps · 2 error" in result.output
+        assert "not shown" not in result.output
+        # The report does not join them: it is what `analyze` built, both findings primary.
+        assert out.read_text(encoding="utf-8") == dumps(analyze(artifact.load(stored)))
+        report = json.loads(out.read_text(encoding="utf-8"))
+        assert [f["step"]["step_id"] for f in report["primary_failures"]] == ["r", "i"]
+        assert report["propagated_failures"] == []
+    # Everything is shown, so there is no hint that a saved report would hold more.
+    assert "No JSON report saved" not in _cli("analyze", stored, "--limit", 1).output
+
+
+def _reads_as_openinference(span: dict, kind: str) -> dict:
+    span["attributes"] = [_attr("openinference.span.kind", kind)]
+    return span
+
+
+@pytest.mark.parametrize(
+    ("doc", "entries"),
+    [
+        # A tool that failed elsewhere in the turn is a failure of its own.
+        (_turn(_failed_request("r"), _cc("x", "i", "tool.execution", BASH, status=FAILED, start=2000)),
+         [["r", "i"], ["x"]]),
+        # Another request that worked does not matter.
+        (_turn(_cc("q", "i", "llm_request"), _failed_request("r", start=2000)), [["r", "i"]]),
+        # Two failed requests: which one ended the turn is not recorded.
+        (_turn(_failed_request("q"), _failed_request("r", start=2000)), [["q"], ["r"], ["i"]]),
+        # The interaction recorded a message, so it can be a failure of its own.
+        (_turn(_failed_request("r"), status={"code": 2, "message": "transcript not written"}),
+         [["r"], ["i"]]),
+        # A step in between: the request is not directly inside.
+        (_turn(_cc("w", "i", "tool"), _cc("r", "w", "llm_request", status=LIMITED)), [["r"], ["i"]]),
+        # Not a request.
+        (_turn(_cc("x", "i", "tool.execution", BASH, status=LIMITED)), [["x"], ["i"]]),
+        # The same nesting under other names, or under these names with another kind.
+        (_doc(_span("i", None, "agent", {"openinference.span.kind": "AGENT"}, status=FAILED),
+              _span("r", "i", "llm", {"openinference.span.kind": "LLM"}, status=LIMITED)),
+         [["r"], ["i"]]),
+        (_doc(_reads_as_openinference(_cc("i", None, "interaction", status=FAILED), "CHAIN"),
+              _failed_request("r")),
+         [["r"], ["i"]]),
+        (_doc(_span("i", None, "agent", {"openinference.span.kind": "AGENT"}, status=FAILED),
+              _failed_request("r")),
+         [["r"], ["i"]]),
+        (_turn(_reads_as_openinference(_failed_request("r"), "CHAIN")), [["r"], ["i"]]),
+        # The interaction did not fail.
+        (_turn(_failed_request("r"), status={"code": 0}), [["r"]]),
+    ],
+)
+def test_only_that_pair_is_joined(tmp_path, doc, entries):
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"), "--limit", 9)
+    assert result.exit_code == 0, result.output
+    listed, explained = _listed(result.output)
+    assert sorted(listed) == sorted(entries)
+    assert explained == [sid for entry in listed for sid in entry]
+    assert result.output.count(JOINED) == sum(len(entry) == 2 for entry in entries)
+
+
+def test_a_failed_request_with_another_cause_is_not_joined(tmp_path):
+    # `r` also links to `q`, a request that worked: more than containment leads to it.
+    linked = _failed_request("r", start=2000)
+    linked["links"] = [{"traceId": "t", "spanId": "q"}]
+    run = _artifact(tmp_path, _turn(_cc("q", "i", "llm_request"), linked), "run")
+    assert sorted(_listed(_cli("analyze", run).output)[0]) == [["i"], ["r"]]
+
+
+def test_a_link_from_a_failed_request_elsewhere_does_not_keep_the_pair_apart(tmp_path):
+    # `q` failed inside `j` and links to `i`; it is not inside `i`.
+    linked = _cc("q", "j", "llm_request", status=LIMITED, start=3000)
+    linked["links"] = [{"traceId": "t", "spanId": "i"}]
+    doc = _turn(_failed_request("r"), _cc("j", None, "interaction", start=2000), linked)
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert _listed(result.output)[0] == [["r", "i"]]
+
+
+def test_a_request_declared_to_follow_its_interaction_is_propagated_not_joined(tmp_path):
+    doc = _turn(_failed_request("r"))
+    interaction, request = _spans(doc)
+    interaction["attributes"].append(_attr("graph.node.id", "turn"))
+    request["attributes"].append(_attr("graph.node.parent_id", "turn"))
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert "propagated/context errors: claude_code.llm_request" in result.output
+    assert _listed(result.output) == ([["i"]], ["i"])
+
+
+def test_a_second_failed_request_counts_even_when_it_is_propagated(tmp_path):
+    # `r` links to the failed `q`, so only `q` is primary, yet both failed inside the turn.
+    linked = _failed_request("r", start=2000)
+    linked["links"] = [{"traceId": "t", "spanId": "q"}]
+    result = _cli("analyze", _artifact(tmp_path, _turn(_failed_request("q"), linked), "run"))
+    assert "propagated/context errors: claude_code.llm_request" in result.output
+    assert sorted(_listed(result.output)[0]) == [["i"], ["q"]]
+
+
+def test_an_interaction_that_is_itself_propagated_is_not_joined(tmp_path):
+    # It links to an earlier failure outside it, so it is no candidate of its own.
+    doc = _turn(_failed_request("r", start=3000), _span("x", None, "job", status=FAILED, start=0))
+    _spans(doc)[0]["links"] = [{"traceId": "t", "spanId": "x"}]
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert result.exit_code == 0, result.output
+    assert "propagated/context errors: claude_code.interaction" in result.output
+    assert sorted(_listed(result.output)[0]) == [["r"], ["x"]]
+
+
+def test_a_second_failed_request_counts_even_when_its_parent_is_declared(tmp_path):
+    doc = _turn(_failed_request("q"), _failed_request("r", start=2000))
+    interaction, _, declared = _spans(doc)
+    interaction["attributes"].append(_attr("graph.node.id", "turn"))
+    declared["attributes"].append(_attr("graph.node.parent_id", "turn"))
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert sorted(_listed(result.output)[0]) == [["i"], ["q"]]
+
+
+def test_openinference_spans_with_the_same_names_and_kinds_are_joined_too(tmp_path):
+    doc = _turn(_failed_request("r"))
+    for span, kind in zip(_spans(doc), ("AGENT", "LLM"), strict=True):
+        _reads_as_openinference(span, kind)
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert _listed(result.output)[0] == [["r", "i"]]
+
+
+@pytest.mark.parametrize("tool_inside", ["i", "w"])
+def test_the_limit_counts_a_pair_as_one_entry(tmp_path, tool_inside):
+    # A failed tool one level deeper is listed before the pair, one beside it after.
+    tool = _cc("x", tool_inside, "tool.execution", BASH, status=FAILED, start=2000)
+    run = _artifact(tmp_path, _turn(_failed_request("r"), _cc("w", "i", "tool"), tool), "run")
+    order = [["r", "i"], ["x"]] if tool_inside == "i" else [["x"], ["r", "i"]]
+    one = _cli("analyze", run, "--limit", 1).output
+    assert _listed(one) == (order[:1], order[0])
+    assert "1 more failure candidate(s) not shown; use --limit 2 to show all." in " ".join(one.split())
+    assert "No JSON report saved" in one
+    both = _cli("analyze", run, "--limit", 2).output
+    assert _listed(both) == (order, [*order[0], *order[1]])
+    assert "not shown" not in both
+
+
+def test_a_redacted_message_does_not_keep_the_pair_apart(tmp_path):
+    # Without messages, one the interaction recorded cannot be told from none.
+    own = _turn(_failed_request("r"), status={"code": 2, "message": "transcript not written"})
+    result = _cli("analyze", _artifact(tmp_path, own, "run", "--redact-errors"))
+    assert _listed(result.output)[0] == [["r", "i"]]
 
 
 def _request(attrs: dict) -> dict:
