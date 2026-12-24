@@ -34,7 +34,7 @@
 | 항목 | 결과 |
 | --- | --- |
 | 새 스택 테스트 20개, ormsgpack 1.13.1·langgraph-checkpoint 4.4.1 | Python 3.12·3.13·3.14의 macOS·Linux에서 모두 통과. 옛 상한에서는 환경마다 19~20개 실패 |
-| lock 환경의 같은 테스트 | 6개 건너뜀(NumPy 없음, 4.3.1은 code 8을 모름). lock은 ormsgpack 1.12.2라 1.13 검증은 주간 upstream drift가 맡는다 |
+| lock 환경의 같은 테스트 | 6개 건너뜀(NumPy 없음, 4.3.1은 code 8을 모름). lock은 ormsgpack 1.12.2라 1.13은 주간 upstream drift에서만 돈다. drift는 ormsgpack을 직접 지정하지 않고 다른 패키지를 올리면서 함께 올라가며, 버전 출력에도 넣지 않는다 |
 | 0.11.0 변경 기록 | 0.10.0과 0.11.0 빌드를 나란히 설치해 비교했다. claims review 1라운드의 지적 7건을 재현하거나 확인해 반영했다 |
 
 ### 남은 결정과 후속 항목

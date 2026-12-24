@@ -89,9 +89,9 @@ explicitly.
   another name (a hardlink): a.json`. In 0.10.0 it was left out silently, also under
   `--strict`, so the report covered fewer traces than the directory held. In 0.9.1 it was
   loaded. `--strict` now refuses it, exit 2, after any skipped-file refusal and before
-  anything is written. The warning is printed when the command then fails on an input
-  it reaches later, such as an `--out` that is also named on the command line; inputs are
-  read in the order given, so one that fails first hides it.
+  anything is written. The warning is printed even when the command then fails on another
+  input. One case hides it: an `--out` that is also named on the command line before the
+  directory, because the command stops there.
 
   A file is reported only when it has more than one name on disk (a link count of 2 or more)
   and the scanned name is in another directory than `--out`. Directories are compared, never
@@ -114,6 +114,8 @@ explicitly.
   writes each nested dataclass or frozenset as an extension of its own, so a checkpoint holding
   129 of them inside one another no longer ingests. A value without extensions that decoded
   before still does: ormsgpack's own limit is lower than 1024.
+  The limits also apply to `ingest_snapshot`, which raises `ValueError`. As before, a saver you
+  pass to `LangGraphCheckpointAdapter` yourself is not checked.
 - **`ingest --sqlite` measures checkpoint metadata in the rows the saver reads** (#207). The
   saver parses metadata with its own `json`, so its depth was checked beforehand by a separate
   query. When `checkpoints` is a view or a virtual table that returns a different value on each
