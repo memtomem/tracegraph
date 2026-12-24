@@ -70,6 +70,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
+import sys
 from typing import Any, Iterator, NamedTuple
 
 from tracegraph.adapters.base import Disclosures
@@ -230,7 +231,8 @@ def _sent_as(span: dict, key: str, *types: type) -> Any:
         sent = _VALUE_TYPES.get(tag)
         if sent is int and isinstance(value, str) and _INT64_TEXT.fullmatch(value):
             value = int(value)  # protobuf-JSON writes an int64 as decimal text
-    whole_double = sent is float and type(value) is int  # JSON may write 1.0 as 1
+    # JSON may write 1.0 as 1; a whole number no double can hold was not sent as one.
+    whole_double = sent is float and type(value) is int and abs(value) <= sys.float_info.max
     if sent not in types or not (type(value) is sent or whole_double):
         return _UNREADABLE_VALUE
     if sent is int and not _INT64_MIN <= value <= _INT64_MAX:

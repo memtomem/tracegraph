@@ -431,7 +431,8 @@ unset으로 둡니다. 그래서 execution span이 `TOOL` step이고, `tool-fail
 step과 "같은 도구"가 될 수 없고, `summarize`는 그런 실패를 `unknown name`으로 묶으며, `check`는 그
 실패를 총수에는 넣지만 어느 도구의 것인지 가리지 못합니다. 실패가 없는 실행과 비교하면
 `failures-not-increased`가 FAIL이고(모두 알려진 baseline보다 실패가 많을 때도 같습니다), 실패 수가
-같은 실행이나 자기 자신과 비교하면 `INSUFFICIENT_EVIDENCE`입니다.
+같은 실행이나 자기 자신과 비교하면 `INSUFFICIENT_EVIDENCE`입니다. 다만 실패 수가 같아도 이름을 아는
+도구의 실패가 모두 알려진 baseline보다 늘었으면 그것만으로 FAIL입니다.
 preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
 
 측정한 export의 모양과 거기서 따라 나오는 것:

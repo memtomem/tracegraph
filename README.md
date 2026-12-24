@@ -427,7 +427,9 @@ has no name and lists `name` in `unknown_fields`: it can never be "the same tool
 step, and `summarize` groups such failures as `unknown name`. `check` counts such a failure in
 the total but cannot attribute it: against a run without failures `failures-not-increased`
 fails, as it does against any fully known baseline with fewer failures, while against one with
-as many, or against the same artifact, it answers `INSUFFICIENT_EVIDENCE`. Presets match these steps by kind and name like any others.
+as many, or against the same artifact, it answers `INSUFFICIENT_EVIDENCE`, unless a tool it can
+name fails more often than in a fully known baseline, which fails the rule by itself. Presets
+match these steps by kind and name like any others.
 
 What the exports measured look like, and what follows from it:
 

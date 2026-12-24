@@ -569,6 +569,17 @@ def test_check_counts_a_failed_tool_it_cannot_name_in_the_total_only(tmp_path):
     named = _doc(_cc("w", None, "tool"), _cc("x", "w", "tool.execution", BASH, status=ERROR))
     assert outcomes(named, "named") == (3, dict.fromkeys(RULES[:3], UNDECIDED))
 
+    # As many failures, but a named tool fails more often than it did: that alone settles it.
+    def failing(*tools: dict) -> dict:
+        calls = [_cc(f"x{i}", "w", "tool.execution", t, status=ERROR) for i, t in enumerate(tools)]
+        return _doc(_cc("w", None, "tool"), *calls)
+
+    bash_twice = _artifact(tmp_path, failing(BASH, BASH), "bash-twice")
+    for tool, expected in (("Bash", (3, UNDECIDED)), ("Read", (1, FAIL))):
+        current = _artifact(tmp_path, failing({"tool_name": tool}, {}), f"{tool}-and-unnamed")
+        code, by_rule = expected
+        assert _check(tmp_path, current, bash_twice, RULES[:1]) == (code, {RULES[0]: by_rule})
+
     # One failure more than a baseline whose failure is known: the total alone settles it.
     twice = _doc(
         _cc("w", None, "tool"),
@@ -826,6 +837,29 @@ def test_attributes_given_as_a_plain_mapping_are_read_too():
     assert (step.kind, step.name, step.unknown_fields) == (StepKind.TOOL, "Bash", [])
 
 
+@pytest.mark.parametrize(
+    ("attrs", "telemetry", "gaps"),
+    [
+        (USAGE, (10, 5, 15, "0.25", "USD"), {}),
+        ({"cost_usd": 1}, (None, None, None, "1", "USD"), {}),
+        ({IN: "10", OUT: 5}, (None, 5, None, None, None), {"otlp.unreadable_token_count": 1}),
+        ({IN: 10.0, OUT: 5}, (None, 5, None, None, None), {"otlp.unreadable_token_count": 1}),
+        ({IN: 2**63, OUT: 5}, (None, 5, None, None, None), {"otlp.unreadable_token_count": 1}),
+        ({"cost_usd": "0.25"}, (None, None, None, UNREADABLE_COST, None), {"otlp.unreadable_total_cost": 1}),
+        ({"cost_usd": True}, (None, None, None, UNREADABLE_COST, None), {"otlp.unreadable_total_cost": 1}),
+        # OpenInference values win here too, tokens and cost each on their own.
+        ({**USAGE, "llm.token_count.prompt": 1}, (1, None, None, "0.25", "USD"), {}),
+        ({**USAGE, "llm.cost.total": "2"}, (10, 5, 15, "2", None), {}),
+    ],
+)
+def test_request_telemetry_given_as_a_plain_mapping(attrs, telemetry, gaps):
+    span = _request({})
+    span["attributes"] = {"span.type": "llm_request", **attrs}
+    raw = _ingest(_doc(span))
+    assert _telemetry(raw.steps[0]) == telemetry
+    assert gap_counts(raw) == gaps
+
+
 def test_a_tool_name_is_kept_as_it_was_spelled():
     spelled = " mcp__server__Look Up "
     assert _only(_cc("x", None, "tool.execution", {"tool_name": spelled})).name == spelled
@@ -962,6 +996,9 @@ def test_a_cost_is_read_from_an_otlp_number(value, cost):
         {"doubleValue": "0.25"},
         {"doubleValue": "NaN"},
         {"doubleValue": True},
+        # A whole number no double holds, the second past what the interpreter turns into text.
+        {"doubleValue": 10**309},
+        {"doubleValue": 10**4300},
         {"intValue": 2**63},
         {"intValue": 1.5},
         {"intValue": 1e20},
