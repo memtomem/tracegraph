@@ -6,7 +6,7 @@ The **artifact** schema version and the **report**/**review-candidate** JSON sch
 separate contracts from this version number; changes to any of them are called out
 explicitly.
 
-## 0.11.0 - 2026-12-25
+## Unreleased
 
 ### Changed
 
@@ -18,6 +18,10 @@ explicitly.
   `--redact-errors`). Both step ids and `explain` commands stay, and `--limit` counts the
   pair as one entry. Phoenix input is listed as before. The JSON report, the failure
   classification and every other command are unchanged. (#217)
+
+## 0.11.0 - 2026-12-25
+
+### Changed
 
 - **`ingest-otlp` and `analyze` read Claude Code's own spans.** A span with one of the names
   Claude Code documents for its trace export (`claude_code.interaction`,
