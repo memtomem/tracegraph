@@ -36,6 +36,19 @@ Honesty guards, mirrored from the LangGraph adapter:
   parent names; a choice no link corroborates is marked (``GRAPH_PARENT_HEURISTIC``, a capture
   gap).
 
+What a step is called and counted as comes from one of two span conventions:
+
+* **OpenInference.** ``openinference.span.kind`` gives the kind, ``llm.token_count.*`` and
+  ``llm.cost.*`` the telemetry, and the span name the step name.
+* **Claude Code.** A span with one of the five Claude Code span names in
+  ``_CLAUDE_CODE_KINDS``, a ``span.type`` attribute that agrees with the name, and no
+  ``openinference.span.kind`` is read by that convention instead. The interaction is an AGENT step and a request an LLM step with its
+  token counts and US-dollar cost. Of the three spans of a tool call, the execution span, the
+  one Claude Code marks as failed, is the TOOL step, named by its ``tool_name``. A request's
+  tokens are read from OpenInference attributes when it carries any, and its cost likewise;
+  the Claude Code attributes fill only the reading that has none. Edges, status and links
+  are not read differently.
+
 Documented MVP assumptions:
 
 * ``traceId``/``spanId`` are opaque string ids (OTLP/JSON hex encoding) — not decoded.
@@ -57,7 +70,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
-from typing import Any, Iterator
+from typing import Any, Iterator, NamedTuple
 
 from tracegraph.adapters.base import Disclosures
 from tracegraph.input_validation import (
@@ -94,9 +107,9 @@ _TOOLGRAPH_PREFLIGHT_DIGEST = "toolgraph.preflight.artifact_digest"
 _TOOLGRAPH_GRAPH_GENERATION = "toolgraph.graph_generation"
 _TOOLGRAPH_PREFLIGHT_VERDICT = "toolgraph.preflight.verdict"
 
-#: OpenInference span kinds that map cleanly onto a :class:`StepKind`. Anything else
-#: (EMBEDDING, RERANKER, GUARDRAIL, EVALUATOR, or absent) defaults to ``CHAIN`` — see
-#: the ``StepKind`` docstring: spans that can't be classified more precisely are chains.
+#: OpenInference span kinds, each mapped onto its :class:`StepKind`. A span that declares any
+#: other value, or none, defaults to ``CHAIN`` with ``kind`` listed in its ``unknown_fields``
+#: (unless it is read as a Claude Code span, below).
 _KIND_MAP = {
     "AGENT": StepKind.AGENT,
     "CHAIN": StepKind.CHAIN,
@@ -110,6 +123,25 @@ _KIND_MAP = {
     "PROMPT": StepKind.PROMPT,
     "UNKNOWN": StepKind.UNKNOWN,
 }
+
+_SPAN_TYPE_ATTR = "span.type"
+_CLAUDE_CODE_PREFIX = "claude_code."
+_CLAUDE_CODE_REQUEST = "claude_code.llm_request"
+_CLAUDE_CODE_EXECUTION = "claude_code.tool.execution"
+#: The Claude Code span names that are read, and what each one is (its hook span is not among
+#: them). A tool call is three spans: the call (``claude_code.tool``), the wait for permission
+#: and the execution.
+#: Claude Code records a failed call on the execution span only and leaves the call span unset,
+#: so the execution span is the TOOL step and the other two are plain CHAIN steps.
+_CLAUDE_CODE_KINDS = {
+    "claude_code.interaction": StepKind.AGENT,
+    _CLAUDE_CODE_REQUEST: StepKind.LLM,
+    "claude_code.tool": StepKind.CHAIN,
+    "claude_code.tool.blocked_on_user": StepKind.CHAIN,
+    _CLAUDE_CODE_EXECUTION: StepKind.TOOL,
+}
+_CLAUDE_CODE_TOOL_NAME = "tool_name"
+
 
 def _first(d: dict, *names: str, default: Any = None) -> Any:
     """Return the first present, non-None key from ``names`` (camelCase/snake_case tolerant)."""
@@ -161,6 +193,66 @@ def _attributes(span: dict) -> dict[str, Any]:
         if key is not None:
             out[key] = _attr_value(a.get("value"))
     return out
+
+
+def _wire_value(span: dict, key: str) -> Any:
+    """The attribute's value as it was sent, before :func:`_attr_value` unwraps it: an
+    ``AnyValue`` object in an OTLP export, a plain value in a mapping. ``None`` when the span
+    does not send it. The last attribute of that key decides, as in :func:`_attributes`.
+    """
+    raw = span.get("attributes")
+    if isinstance(raw, dict):
+        return raw.get(key)
+    value = None
+    for attribute in raw or []:
+        if attribute.get("key") == key:
+            value = attribute.get("value")
+    return value
+
+
+def _text_attr(span: dict, key: str) -> str | None:
+    """The attribute's value when it was sent as text, else ``None``.
+
+    ``_attr_value`` hands a number or boolean it cannot read back as whatever the value holds,
+    which can be a string. A value that names what a span or a tool is must have been sent as
+    one.
+    """
+    value = _wire_value(span, key)
+    if isinstance(value, dict):
+        value = _first(value, "stringValue", "string_value")
+    return value if isinstance(value, str) else None
+
+
+#: Handed on for a numeric attribute that was sent as something other than a number. No reader
+#: accepts it, so the value is disclosed as unreadable. Fixed text, never the producer's value.
+_NOT_A_NUMBER = "not a number"
+_INT64 = range(-(2**63), 2**63)
+_INT64_TEXT = re.compile(r"-?[0-9]{1,19}", re.ASCII)
+
+
+def _wire_number(span: dict, key: str, *, whole: bool) -> Any:
+    """A numeric attribute as it was sent: the number, ``None`` when the span does not send
+    it, or ``_NOT_A_NUMBER`` when it was sent as anything else.
+
+    Numeric text under another value type, a boolean, or an integer outside the 64 bits an
+    OTLP integer has is not a number here, whatever :func:`_attr_value` would make of it. A
+    ``whole`` number must be an OTLP integer; otherwise a double is accepted too.
+    """
+    value = _wire_value(span, key)
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        sent = value
+        value = _first(sent, "intValue", "int_value")
+        if isinstance(value, str) and _INT64_TEXT.fullmatch(value):
+            value = int(value)  # protobuf-JSON writes an int64 as decimal text
+        if value is None and not whole:
+            value = _first(sent, "doubleValue", "double_value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return _NOT_A_NUMBER
+    if isinstance(value, int):
+        return value if value in _INT64 else _NOT_A_NUMBER
+    return _NOT_A_NUMBER if whole else value
 
 
 def _iter_spans(document: dict) -> Iterator[dict]:
@@ -309,14 +401,98 @@ _CURRENCY_ATTR = "llm.cost.currency"
 UNREADABLE_COST = "unreadable"
 
 
-def _unreadable_telemetry(attrs: dict[str, Any]) -> dict[str, set[str]]:
+class _Telemetry(NamedTuple):
+    """Which attributes one span's token and cost evidence is read from.
+
+    The evidence and the disclosure of unreadable values both go by this one selection, so a
+    value is never disclosed as unreadable on a span it would not have been read from.
+    """
+
+    #: Attribute names for prompt, completion and total tokens, in that order.
+    tokens: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
+    #: Attribute names for prompt, completion and total cost, in that order.
+    costs: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
+    #: Attribute names the cost currency is read from; none when the cost attribute implies it.
+    currency: tuple[str, ...]
+    #: The currency of a readable total cost whose attribute names the currency itself.
+    implied_currency: str | None
+    #: Total tokens are the prompt and completion counts added up, because no total is sent.
+    sum_tokens: bool
+
+
+_OPENINFERENCE_TELEMETRY = _Telemetry(_TOKEN_ATTRS, _COST_ATTRS, (_CURRENCY_ATTR,), None, False)
+#: What Claude Code request spans were observed to send instead (the one failed request
+#: captured sent none of them): an input count that includes cached tokens, an output count
+#: and no total, and one cost in US dollars, which its documentation lists for the request
+#: event rather than the span.
+_CLAUDE_CODE_TOKEN_ATTRS = (("gen_ai.usage.input_tokens",), ("gen_ai.usage.output_tokens",), ())
+_CLAUDE_CODE_COST_ATTRS = ((), (), ("cost_usd",))
+
+
+def _claude_code_span(span: dict, attrs: dict[str, Any]) -> str | None:
+    """The span's name when the span follows Claude Code's span convention, else ``None``.
+
+    The convention is one of the span names in ``_CLAUDE_CODE_KINDS`` together with a
+    ``span.type`` attribute, sent as text, equal to that name without its ``claude_code.``
+    prefix. It is read the way ``openinference.span.kind``
+    is: as what the span declares itself to be, whichever program exported it. A span that
+    carries ``openinference.span.kind``, whatever its value, is left to that reading entirely.
+    """
+    name = span.get("name")
+    if not isinstance(name, str) or name not in _CLAUDE_CODE_KINDS or _SPAN_KIND_ATTR in attrs:
+        return None
+    if _text_attr(span, _SPAN_TYPE_ATTR) != name.removeprefix(_CLAUDE_CODE_PREFIX):
+        return None
+    return name
+
+
+def _claude_code_request_attrs(span: dict, attrs: dict[str, Any]) -> dict[str, Any]:
+    """``attrs`` with a request's Claude Code token counts and cost as the numbers they were
+    sent as. Claude Code sends the counts as integers and the cost as a number, so a value in
+    any other form is unreadable rather than a number to parse out of text."""
+    typed = dict(attrs)
+    for names in _CLAUDE_CODE_TOKEN_ATTRS:
+        for name in names:
+            typed[name] = _wire_number(span, name, whole=True)
+    for names in _CLAUDE_CODE_COST_ATTRS:
+        for name in names:
+            typed[name] = _wire_number(span, name, whole=False)
+    return typed
+
+
+def _telemetry(claude_code: str | None, attrs: dict[str, Any]) -> _Telemetry:
+    """The attributes this span's tokens and cost are read from.
+
+    OpenInference names, unless the span is a Claude Code request that sends none of them.
+    Tokens and cost are selected separately: a value under one of the OpenInference token
+    names makes the tokens an OpenInference reading, and a value under one of its cost names
+    or the currency does the same for the cost, so neither reading combines the two
+    conventions. A cost in ``cost_usd`` is in US dollars by its name, never in a currency
+    another attribute gives.
+    """
+    if claude_code != _CLAUDE_CODE_REQUEST:
+        return _OPENINFERENCE_TELEMETRY
+    tokens_sent = any(attrs.get(n) is not None for names in _TOKEN_ATTRS for n in names)
+    costs_sent = attrs.get(_CURRENCY_ATTR) is not None or any(
+        attrs.get(n) is not None for names in _COST_ATTRS for n in names
+    )
+    return _Telemetry(
+        tokens=_TOKEN_ATTRS if tokens_sent else _CLAUDE_CODE_TOKEN_ATTRS,
+        costs=_COST_ATTRS if costs_sent else _CLAUDE_CODE_COST_ATTRS,
+        currency=(_CURRENCY_ATTR,) if costs_sent else (),
+        implied_currency=None if costs_sent else "USD",
+        sum_tokens=not tokens_sent,
+    )
+
+
+def _unreadable_telemetry(attrs: dict[str, Any], telemetry: _Telemetry) -> dict[str, set[str]]:
     """Which kinds of telemetry this span sent but tracegraph cannot read, and under which of
     our fixed attribute names (never the producer's value)."""
     groups = (
-        [("token count", _as_count, names) for names in _TOKEN_ATTRS]
-        + [("prompt or completion cost", _as_decimal, names) for names in _COST_ATTRS[:2]]
-        + [("total cost", _as_decimal, _COST_ATTRS[2])]
-        + [("cost currency", _as_currency, (_CURRENCY_ATTR,))]
+        [("token count", _as_count, names) for names in telemetry.tokens]
+        + [("prompt or completion cost", _as_decimal, names) for names in telemetry.costs[:2]]
+        + [("total cost", _as_decimal, telemetry.costs[2])]
+        + [("cost currency", _as_currency, telemetry.currency)]
     )
     found: dict[str, set[str]] = {}
     for kind, read, names in groups:
@@ -335,7 +511,10 @@ def _digest_attr(attrs: dict[str, Any], name: str) -> str | None:
 
 
 def _evidence(
-    span: dict, attrs: dict[str, Any], evaluation_channel: str | None = None
+    span: dict,
+    attrs: dict[str, Any],
+    evaluation_channel: str | None = None,
+    telemetry: _Telemetry = _OPENINFERENCE_TELEMETRY,
 ) -> StepEvidence | None:
     start = _parse_nanos(_first(span, "startTimeUnixNano", "start_time_unix_nano"))
     end = _first(span, "endTimeUnixNano", "end_time_unix_nano")
@@ -350,19 +529,30 @@ def _evidence(
         if isinstance(item, dict) and item.get("name")
     ]
     evaluations.sort(key=lambda item: (item.name, item.label or "", item.score or 0.0))
+    prompt_tokens = _first_readable(attrs, _as_count, *telemetry.tokens[0])
+    completion_tokens = _first_readable(attrs, _as_count, *telemetry.tokens[1])
+    total_tokens = _first_readable(attrs, _as_count, *telemetry.tokens[2])
+    if telemetry.sum_tokens and prompt_tokens is not None and completion_tokens is not None:
+        total_tokens = prompt_tokens + completion_tokens
+    total_cost = _first_readable(attrs, _as_decimal, *telemetry.costs[2])
+    if telemetry.implied_currency is None:
+        cost_currency = _first_readable(attrs, _as_currency, *telemetry.currency)
+    else:
+        # The amount and its currency are one reading: no amount, no currency.
+        cost_currency = telemetry.implied_currency if total_cost is not None else None
     evidence = StepEvidence(
         end_ts=_iso_ts(end),
         duration_ms=duration_ms,
-        prompt_tokens=_first_readable(attrs, _as_count, *_TOKEN_ATTRS[0]),
-        completion_tokens=_first_readable(attrs, _as_count, *_TOKEN_ATTRS[1]),
-        total_tokens=_first_readable(attrs, _as_count, *_TOKEN_ATTRS[2]),
-        prompt_cost=_first_readable(attrs, _as_decimal, *_COST_ATTRS[0]),
-        completion_cost=_first_readable(attrs, _as_decimal, *_COST_ATTRS[1]),
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        prompt_cost=_first_readable(attrs, _as_decimal, *telemetry.costs[0]),
+        completion_cost=_first_readable(attrs, _as_decimal, *telemetry.costs[1]),
         total_cost=(
-            _first_readable(attrs, _as_decimal, *_COST_ATTRS[2])
-            or (UNREADABLE_COST if _unreadable(attrs, _as_decimal, *_COST_ATTRS[2]) else None)
+            total_cost
+            or (UNREADABLE_COST if _unreadable(attrs, _as_decimal, *telemetry.costs[2]) else None)
         ),
-        cost_currency=_as_currency(attrs.get(_CURRENCY_ATTR)),
+        cost_currency=cost_currency,
         artifact_digest=_digest_attr(attrs, "syncmill.artifact_digest"),
         evaluations=evaluations,
     )
@@ -502,18 +692,36 @@ class OTLPSpanAdapter:
         seq = self._topo_seq(by_id, causes, prerank)
 
         steps: list[Step] = []
+        dropped: list[dict[str, set[str]]] = []  # per span: telemetry sent but unreadable
         for sid in by_id:
             span = by_id[sid]
             status, err, fallback = _status(span)
             if status is StepStatus.UNSET and not self._preserve_unset_status:
                 status = StepStatus.OK
-            declared_kind = str(attrs[sid].get(_SPAN_KIND_ATTR, "")).upper()
+            claude_code = _claude_code_span(span, attrs[sid])
+            span_attrs = attrs[sid]
+            if claude_code == _CLAUDE_CODE_REQUEST:
+                span_attrs = _claude_code_request_attrs(span, span_attrs)
+            telemetry = _telemetry(claude_code, span_attrs)
+            if found := _unreadable_telemetry(span_attrs, telemetry):
+                dropped.append(found)
+            name = span.get("name")
             unknown: list[UnknownField] = []
             if status is StepStatus.ERROR and (fallback or not self._include_error_messages):
                 unknown.append("error_msg")
-            if declared_kind not in _KIND_MAP:
-                unknown.append("kind")
-            if not span.get("name"):
+            if claude_code is not None:
+                step_kind = _CLAUDE_CODE_KINDS[claude_code]
+                if claude_code == _CLAUDE_CODE_EXECUTION:
+                    # A tool step is named after its tool. Without a usable tool name it has
+                    # none: under the span name every such step would read as the same tool.
+                    tool = _text_attr(span, _CLAUDE_CODE_TOOL_NAME)
+                    name = tool if tool is not None and tool.strip() else None
+            else:
+                declared_kind = str(attrs[sid].get(_SPAN_KIND_ATTR, "")).upper()
+                step_kind = _KIND_MAP.get(declared_kind, StepKind.CHAIN)
+                if declared_kind not in _KIND_MAP:
+                    unknown.append("kind")
+            if not name:
                 unknown.append("name")
             steps.append(
                 Step(
@@ -521,12 +729,12 @@ class OTLPSpanAdapter:
                     trace_id=trace_id,
                     seq=seq[sid],
                     ts=_iso_ts(_first(span, "startTimeUnixNano", "start_time_unix_nano")),
-                    kind=_KIND_MAP.get(declared_kind, StepKind.CHAIN),
+                    kind=step_kind,
                     source=StepSource.LOOP,  # spans carry no LangGraph source semantics
-                    name=span.get("name"),
+                    name=name,
                     status=status,
                     error_msg=err if self._include_error_messages else None,
-                    evidence=_evidence(span, attrs[sid], self._evaluation_channel),
+                    evidence=_evidence(span, span_attrs, self._evaluation_channel, telemetry),
                     unknown_fields=unknown,
                 )
             )
@@ -573,7 +781,6 @@ class OTLPSpanAdapter:
                 "unavailable.",
                 unreadable,
             )
-        dropped = [found for sid in by_id if (found := _unreadable_telemetry(attrs[sid]))]
         for kind, code, consequence in (
             ("token count", "otlp.unreadable_token_count", "that count is reported as unavailable"),
             ("prompt or completion cost", "otlp.unreadable_component_cost",

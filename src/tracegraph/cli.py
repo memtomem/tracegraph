@@ -1363,9 +1363,15 @@ def _render_tree(nt: NormalizedTrace) -> None:
         console.print(f"[yellow]⚠ {HEURISTIC_PARENT_FIDELITY_WARNING}[/]")
 
 
-_REDACT_ERRORS_HELP = (
+_REDACT_ERRORS = (
     "Leave error messages out of the artifact: a failed step keeps its error status and "
-    "lists its message as unknown. Step names are still recorded as given."
+    "lists its message as unknown. "
+)
+_REDACT_ERRORS_HELP = _REDACT_ERRORS + "Step names are still recorded as given."
+#: For spans, whose step name is not always the span name.
+_REDACT_SPAN_ERRORS_HELP = _REDACT_ERRORS + (
+    "Step names are still recorded: the span name as given, or the tool_name attribute of a "
+    "Claude Code tool step."
 )
 #: Printed by `ingest` without --graph: the artifact may not tell a stopped run from a finished one.
 _NO_GRAPH_NOTE = (
@@ -1430,7 +1436,7 @@ def ingest_otlp(
     file: str = typer.Option(..., "--file", "-f", help="OTLP JSON/JSONL span export (resourceSpans), or '-' for stdin."),
     trace: str = typer.Option(None, "--trace", "-t", help="traceId to ingest (default: the file's only trace)."),
     out: Path = typer.Option(None, "--out", "-o", help="Artifact path (default <traceId>.json)."),
-    redact_errors: bool = typer.Option(False, "--redact-errors", help=_REDACT_ERRORS_HELP),
+    redact_errors: bool = typer.Option(False, "--redact-errors", help=_REDACT_SPAN_ERRORS_HELP),
 ) -> None:
     """Ingest one trace from an OpenInference/OTLP span export into a portable artifact."""
     from tracegraph.adapters import OTLPSpanAdapter

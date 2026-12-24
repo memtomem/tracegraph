@@ -1,4 +1,4 @@
-"""Check an installed wheel from outside the checkout, using only synthetic data.
+"""Check an installed wheel from outside the checkout, on synthetic data and committed fixtures.
 
 Run with the Python interpreter of a fresh wheel environment (no editable install):
     /tmp/wheel-env/bin/python scripts/verify_wheel.py --extra core
@@ -182,6 +182,24 @@ with LadybugStore.from_trace(nt) as store:
     if artifact.dumps(store.trace()) != artifact.dumps(nt):
         raise RuntimeError('Ladybug artifact round-trip changed bytes')
 """])
+        # Claude Code's own spans, from committed reduced real exports: the failed tool call is
+        # a named TOOL step, the run's requests add up to its tokens and cost, and a run
+        # without a failed call matches nothing.
+        claude_code = repo / "tests" / "fixtures" / "claude_code"
+        for name in ("ok", "fail-then-ok"):
+            (work / f"claude-{name}.otlp.jsonl").write_bytes(
+                (claude_code / f"{name}.otlp.jsonl").read_bytes())
+            cli("ingest-otlp", "--file", f"claude-{name}.otlp.jsonl", "--out", f"claude-{name}.json")
+        cli("query", "tool-failure", "claude-fail-then-ok.json",
+            expected_line="1 match(es) across 1 trace(s)")
+        cli("query", "tool-failure", "claude-ok.json", expected=1, expected_line="no matches")
+        cli("analyze", "claude-fail-then-ok.json", "--json-out", "claude-analysis.json")
+        claude = json.loads((work / "claude-analysis.json").read_text(encoding="utf-8"))
+        require([(item["step"]["kind"], item["step"]["name"]) for item in claude["primary_failures"]]
+                == [("TOOL", "Bash")], "the failed Claude Code tool call is not a named TOOL step")
+        require((claude["metrics"]["total_tokens"], claude["metrics"]["total_cost"],
+                 claude["metrics"]["cost_currency"]) == (81129, "0.075603599999999996", "USD"),
+                "Claude Code request telemetry was not read")
         # Native LangGraph failures, from a committed checkpoint DB. Only the `langgraph`
         # *namespace* exists here (langgraph-checkpoint ships `langgraph.checkpoint`);
         # `langgraph.types` and the graph library itself are absent, which is the real

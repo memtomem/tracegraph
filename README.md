@@ -232,14 +232,18 @@ and exception messages, and LangGraph stringifies the configured error state cha
 values reach the artifact on disk and are printed verbatim by `inspect` and `explain`.
 `ingest-otlp --redact-errors` and `ingest --redact-errors` leave the error text out: a failed
 step keeps its `error` status and lists `error_msg` in `unknown_fields`, so a rule that reads
-the message (the `timeout` preset) reports it as unknown rather than absent. Names are still
-recorded as given. If your producer puts prompt text or secrets in span names, treat artifacts
-from those two adapters as sensitive, or ingest through Phoenix. See "Analysis and output
-guarantees" below.
+the message (the `timeout` preset) reports it as unknown rather than absent. A step's name is
+still recorded: the span or node name as given, or, for a Claude Code tool step, its
+`tool_name` attribute. If your producer puts prompt text or secrets in span names or tool
+names, treat artifacts from those two adapters as sensitive, or ingest through Phoenix. See
+"Analysis and output guarantees" below.
 
 For link-preserving analysis, use the optional Collector fan-out example at
 [`examples/otel-collector-phoenix-tracegraph.yaml`](examples/otel-collector-phoenix-tracegraph.yaml).
-It sends the normal stream to Phoenix and an allowlisted JSONL copy to tracegraph. Then run:
+It sends the normal stream to Phoenix and an allowlisted JSONL copy to tracegraph. That
+allowlist keeps OpenInference attributes only and clears `status.message`, so Claude Code
+spans sent through it lose `span.type`, `tool_name`, their token counts and `cost_usd`, and
+are read like any unrecognized span (see [Claude Code traces](#claude-code-traces)). Then run:
 
 ```bash
 tracegraph analyze /tmp/tracegraph-otlp.jsonl --trace <trace-id>             # diagnose in memory
@@ -376,6 +380,91 @@ but stores dispositions in a separate exact-report-digest-bound sidecar. Toolgra
 `accepted` neither completes the SyncMill board item nor changes a manifest, selector
 result, blast radius, preflight result, or graph state.
 
+## Claude Code traces
+
+Claude Code can export its own traces over OTLP; its
+[monitoring guide](https://code.claude.com/docs/en/monitoring-usage) documents the spans and
+calls the feature beta. `ingest-otlp` and `analyze` read those spans as they are:
+
+| span | read as | step name | telemetry, when the span sends it |
+|---|---|---|---|
+| `claude_code.interaction` | `AGENT` | span name | |
+| `claude_code.llm_request` | `LLM` | span name | `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` as prompt and completion tokens, and their sum as total tokens when both are readable; `cost_usd` as the cost, in USD |
+| `claude_code.tool` | `CHAIN` | span name | |
+| `claude_code.tool.blocked_on_user` | `CHAIN` | span name | |
+| `claude_code.tool.execution` | `TOOL` | its `tool_name` attribute | |
+
+A span is read this way when it has one of these names, a `span.type` attribute sent as text
+and equal to the name without `claude_code.`, and no `openinference.span.kind`. That is a
+convention, read the way `openinference.span.kind` is: tracegraph does not check which program
+exported the span. Every other span is read as before, and so is a span that declares an
+OpenInference kind, whatever the value.
+
+Tokens and cost are selected separately. A request span that carries a value under one of
+the OpenInference token attributes tracegraph reads has its tokens read from those alone, and
+one that carries a value under an OpenInference cost attribute or `llm.cost.currency` has its
+cost read from those alone. So neither reading combines the two conventions, and `cost_usd`
+never takes a currency from another attribute. Only the selected attributes are looked at: a
+selected value that was sent but cannot be read is disclosed as for OpenInference
+(`otlp.unreadable_token_count`, `otlp.unreadable_total_cost`), and one that was not selected
+is ignored. A count must be sent as an OTLP integer and the cost as an OTLP number: numeric
+text under another value type, a boolean or an integer outside 64 bits is unreadable.
+
+These telemetry attributes are what Claude Code 2.1.354 was observed to send. Its guide lists
+`cost_usd` for the request event rather than the span, a failed request carried none of the
+three, and in the requests measured the input count included cached tokens. As with any trace
+whose telemetry sits on some steps only, `analyze --baseline` reports the totals but withholds
+their deltas.
+
+Claude Code records a failed tool call on the execution span and leaves the call span
+(`claude_code.tool`) unset. That is why the execution span is the `TOOL` step: `tool-failure`,
+`summarize` and `check` count the call that failed, under the tool's name. A failed request is
+an `LLM` step with status `error`. Status is read from the span status and exception events
+only, as for every span. A tool step whose `tool_name` is missing, blank or not sent as text
+has no name and lists `name` in `unknown_fields`: it can never be "the same tool" as another
+step, `summarize` groups such failures as `unknown name`, and `check` cannot count them (the
+count rules answer `INSUFFICIENT_EVIDENCE` even for an artifact compared with itself). Presets
+match these steps by kind and name like any others.
+
+What the exports measured look like, and what follows from it:
+
+- **Their edges are containment.** They carry no cause beyond the span parent, so every edge
+  has origin `span_parent_fallback`, and `analyze` lists each failure as a candidate to
+  investigate rather than as propagated from another. Patterns match along those edges like
+  any others: `tool-retry-failure` needs a `retry:` marker step, which these exports do not
+  hold, while the repetition heuristics can match calls of one tool nested inside each other.
+- **Their span links point elsewhere.** Each request span links to a span of another trace.
+  tracegraph records no cause for such a link and says so at ingest
+  (`otlp.foreign_trace_link`); a link to a span of the same trace is a cause, as for any span.
+- **A turn's root span arrives last.** Claude Code was observed to export the
+  `claude_code.interaction` span when the turn ends. Until then the turn's other spans name a
+  parent that is not in the export, and a trace holding such a span is refused as a partial
+  export, as before.
+- **Review candidates stay fail-closed.** A failed tool step now matches `tool-failure`, so
+  `export-review-candidates tool-failure` no longer gives the empty report for such a run. It
+  exits 2 with `has no run_id` when the trace carries no `syncmill.run_id`. With one, a named
+  tool that is not server-qualified, such as `Bash`, is refused with
+  `without a server-qualified tool_key`, and an unnamed one with
+  `an unnamed or non-TOOL endpoint`. A run without a failed tool call still gives the empty
+  report.
+
+A tool step's `tool_name` is stored in the artifact as sent, with or without
+`--redact-errors`, and `inspect`, `explain`, `query` and `diff` print it as stored. For an
+MCP tool it holds the server name (`mcp__<server>__<tool>`). Reports apply the `safe-v1` rule
+for names to it: a name of up to 200 letters, digits and `_.:/#@-`, which an ordinary MCP
+tool name is, stays as it is, and any other is replaced by an alias. The `tool_name` on the
+other two spans of a call is not read.
+
+An artifact ingested before this reading existed and one ingested after it describe the same
+spans differently, so ingest both sides again before comparing them. Measured on one export
+of a run with a failed tool call, read both ways: no `check` rule fails, and few decide.
+`failures-not-increased`, `pattern-not-increased:tool-failure`, `pattern-not-increased:error`
+and `topology-unchanged` answer `INSUFFICIENT_EVIDENCE` in both directions. The other presets'
+rules pass with the newly ingested artifact as the current run and, `timeout` aside, are
+insufficient the other way round. `topology-unchanged:shape` passes. `diff` reports the
+renamed execution steps (`--structure` does not), and `analyze --baseline` reports that run's
+ten steps as missing on one side and new on the other, with one more `tool-failure` match.
+
 ## Status
 
 Alpha (`0.x`): the artifact, report and review-candidate formats are versioned contracts,
@@ -383,7 +472,7 @@ and any change to them is called out in the [changelog](CHANGELOG.md).
 
 | Area | What exists |
 |---|---|
-| Sources | LangGraph checkpoint savers (including subgraph namespaces and native task failures), OTLP/OpenInference span exports, Phoenix CLI exports |
+| Sources | LangGraph checkpoint savers (including subgraph namespaces and native task failures), OTLP span exports (OpenInference spans and Claude Code's own spans), Phoenix CLI exports |
 | Commands | `ingest`, `ingest-otlp`, `ingest-phoenix`, `inspect`, `validate`, `explain`, `diff`, `analyze`, `presets`, `query`, `summarize`, `export-review-candidates`, `export-incident-memo`, `phoenix doctor`, `phoenix diagnose` |
 | Patterns | Versioned presets matched over the raw causal graph; the governance-eligible `tool-retry-failure@v2` requires an explicit producer retry marker, and repetition-only heuristics are query-only |
 | Backends | Pure-Python in-memory store (default); optional LadybugDB/Cypher accelerator (`[cypher]`), whose results must equal the pure-Python matcher's |
@@ -490,13 +579,14 @@ readers can still participate in SQLite's WAL/shared-memory coordination.
 with deterministic SHA-256 aliases, and disclose in `warnings` when an alias actually reached
 the report. Trace/step identifiers remain; this is not anonymization.
 Raw artifact names and bytes are not rewritten for report privacy or matching, so the
-artifact — unlike the report — can still carry whatever the producer put in a span name or
-error message (`--redact-errors` on `ingest` and `ingest-otlp` drops the message, not the
-name). Phoenix ingestion is the exception: it filters at the source, keeping span
+artifact — unlike the report — can still carry whatever the producer put in a span name, a
+Claude Code `tool_name` or an error message (`--redact-errors` on `ingest` and `ingest-otlp`
+drops the message, not the name). Phoenix ingestion is the exception: it filters at the source, keeping span
 names and annotation names and labels only when they are identifier-shaped, and dropping
 status messages. Identifier-shaped is not the same as anonymous: an e-mail address passes.
 `export-review-candidates` output is not passed through the report redactor: its `tool_key`
-is the raw endpoint span name. `export-incident-memo` goes further than `safe-v1`: it writes
+is the endpoint step's name as the artifact holds it (the raw span name, or the `tool_name`
+attribute of a Claude Code tool step). `export-incident-memo` goes further than `safe-v1`: it writes
 no step names, error messages or evaluation labels at all. Steps appear as kind-based
 aliases and the run id as a truncated digest; the rest is structural metadata such as trace
 status, causal fidelity, step and error counts, preset pattern ids and versions, edge
