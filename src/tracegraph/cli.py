@@ -682,8 +682,11 @@ def _failure_entries(nt: NormalizedTrace, report: AnalysisReport) -> list[list[F
     Claude Code marks the interaction failed when a request ends it, so one failure is two
     primary findings. Containment does not prove that, so the pair is display only: the report
     keeps both, and an interaction stays on its own when it recorded a message or holds another
-    failed request. A message left out by ``--redact-errors`` counts as none.
+    failed request. A message left out by ``--redact-errors`` counts as none. Phoenix input
+    is never joined: it does not carry Claude Code's convention and never keeps a message.
     """
+    if nt.trace.source_kind == "phoenix_cli":
+        return [[finding] for finding in report.primary_failures]
     steps = nt.steps_by_id()
     causes = incoming_edges_by_step(nt.edges_of(EdgeType.CAUSED_BY))
     primary = {finding.step.step_id: finding for finding in report.primary_failures}
@@ -694,7 +697,8 @@ def _failure_entries(nt: NormalizedTrace, report: AnalysisReport) -> list[list[F
         ):
             continue
         for edge in causes.get(step.step_id, []):
-            failed_inside.setdefault(edge.dst, []).append(step.step_id)
+            if edge.origin is EdgeOrigin.SPAN_PARENT_FALLBACK:
+                failed_inside.setdefault(edge.dst, []).append(step.step_id)
 
     enclosing: dict[str, str] = {}  # request -> interaction
     for outer_id, requests in failed_inside.items():
@@ -703,7 +707,7 @@ def _failure_entries(nt: NormalizedTrace, report: AnalysisReport) -> list[list[F
             (outer.kind, outer.name) == (StepKind.AGENT, "claude_code.interaction")
             and "error_msg" in outer.unknown_fields
             and len(requests) == 1
-            and [edge.origin for edge in causes[request]] == [EdgeOrigin.SPAN_PARENT_FALLBACK]
+            and len(causes[request]) == 1
             and outer_id in primary
         ):
             enclosing[request] = outer_id
@@ -1670,7 +1674,7 @@ def phoenix_diagnose(
     baseline: str = typer.Option(None, "--baseline", help="Explicit Phoenix baseline trace id."),
     save_artifact: Path = typer.Option(None, "--save-artifact", help="Save the body-free artifact."),
     json_out: Path = typer.Option(None, "--json-out", help="Write deterministic body-free JSON report."),
-    limit: int = typer.Option(3, "--limit", "-l", help="Entries to investigate rendered in the terminal (a joined pair is one)."),
+    limit: int = typer.Option(3, "--limit", "-l", help="Failure candidates to investigate rendered in the terminal."),
 ) -> None:
     """Diagnose an explicit trace or automatically select a recent failure."""
     if limit <= 0:

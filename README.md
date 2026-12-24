@@ -440,8 +440,8 @@ What the exports measured look like, and what follows from it:
   the interaction is listed under the request as "also marked failed", with its own step id and
   `explain` command. That needs exactly one failed request directly inside the interaction and
   no error message on the interaction, which could be a failure of its own; `--redact-errors`
-  removes messages, so for a redacted artifact the message is not checked. The JSON report
-  lists both as primary failures. Patterns match along those edges like any others:
+  removes messages, so for a redacted artifact the message is not checked. Phoenix input is
+  never joined. The JSON report lists both as primary failures. Patterns match along those edges like any others:
   `tool-retry-failure` needs a `retry:` marker step, which these exports do not hold, while
   the repetition heuristics can match calls of one tool nested inside each other.
 - **Their span links point elsewhere.** Each request span links to a span of another trace.

@@ -1015,6 +1015,25 @@ def test_a_failed_request_with_another_cause_is_not_joined(tmp_path):
     assert sorted(_listed(_cli("analyze", run).output)[0]) == [["i"], ["r"]]
 
 
+def test_a_link_from_a_failed_request_elsewhere_does_not_keep_the_pair_apart(tmp_path):
+    # `q` failed inside `j` and links to `i`; it is not inside `i`.
+    linked = _cc("q", "j", "llm_request", status=LIMITED, start=3000)
+    linked["links"] = [{"traceId": "t", "spanId": "i"}]
+    doc = _turn(_failed_request("r"), _cc("j", None, "interaction", start=2000), linked)
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert _listed(result.output)[0] == [["r", "i"]]
+
+
+def test_a_request_declared_to_follow_its_interaction_is_propagated_not_joined(tmp_path):
+    doc = _turn(_failed_request("r"))
+    interaction, request = _spans(doc)
+    interaction["attributes"].append(_attr("graph.node.id", "turn"))
+    request["attributes"].append(_attr("graph.node.parent_id", "turn"))
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert "propagated/context errors: claude_code.llm_request" in result.output
+    assert _listed(result.output) == ([["i"]], ["i"])
+
+
 def test_a_second_failed_request_counts_even_when_it_is_propagated(tmp_path):
     # `r` links to the failed `q`, so only `q` is primary, yet both failed inside the turn.
     linked = _failed_request("r", start=2000)
