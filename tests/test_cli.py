@@ -2117,7 +2117,7 @@ def test_investigation_truncation_matches_report_storage(tmp_path, saved):
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output
     flat = " ".join(result.output.split())
-    assert "1 more entry not shown" in flat
+    assert "1 more failure candidate(s) not shown" in flat
     assert "--limit 2" in flat
     assert "in JSON report" not in flat
     assert ("Saved JSON report:" in flat) is saved

@@ -107,7 +107,7 @@ Frequently-used options, beyond `--out` / `--json-out`:
 | `--error-channel` | `ingest` | LangGraph state channel that signals a step error (default `error`). |
 | `--baseline` | `analyze`, `check`, `phoenix diagnose` | Compare against a known-good run: a file for `analyze` and `check`, a Phoenix trace id for `phoenix diagnose`. |
 | `--baseline-trace` | `analyze`, `check` | Pick the baseline's trace out of a multi-trace file. On an artifact baseline, it must name its own trace (exit 2 otherwise). |
-| `--limit`, `-l` | `analyze`, `phoenix diagnose`, `query` | Cap how many failure entries or matches are rendered (default 3 for diagnosis). |
+| `--limit`, `-l` | `analyze`, `phoenix diagnose`, `query` | Cap how many failure candidates or matches are rendered (default 3 for diagnosis). |
 | `--explain` | `query` | Print each match's raw causal chain back to its root cause. |
 | `--structure` | `diff` | Compare topology only, ignoring labels. |
 | `--backend` | `query` | Use the optional LadybugDB Cypher accelerator instead of the pure-Python matcher. |
@@ -437,13 +437,16 @@ What the exports measured look like, and what follows from it:
   has origin `span_parent_fallback`, and `analyze` lists each failure as a candidate to
   investigate rather than as propagated from another. One pair is shown as one entry in the
   terminal: when a request fails, Claude Code marks the interaction around it failed too, so
-  the interaction is listed under the request as "also marked failed", with its own step id and
-  `explain` command. That needs exactly one failed request directly inside the interaction and
-  no error message on the interaction, which could be a failure of its own; `--redact-errors`
-  removes messages, so for a redacted artifact the message is not checked. Phoenix input is
-  never joined. The JSON report lists both as primary failures. Patterns match along those edges like any others:
-  `tool-retry-failure` needs a `retry:` marker step, which these exports do not hold, while
-  the repetition heuristics can match calls of one tool nested inside each other.
+  the interaction is listed under the request as "also marked failed", with its own step id
+  and `explain` command. That needs exactly one failed request directly inside the
+  interaction, no recorded cause of that request but the interaction around it, and no error
+  message on the interaction, which could be a failure of its own; `--redact-errors` removes
+  messages, so for a redacted artifact the message is not checked. Steps are matched by name
+  and kind, so OpenInference spans with the same ones are joined too; Phoenix input never
+  is. The JSON report lists both as primary failures. Patterns match along those edges like
+  any others: `tool-retry-failure` needs a `retry:` marker step, which these exports do not
+  hold, while the repetition heuristics can match calls of one tool nested inside each
+  other.
 - **Their span links point elsewhere.** Each request span links to a span of another trace.
   tracegraph records no cause for such a link and says so at ingest
   (`otlp.foreign_trace_link`); a link to another span present in the same trace is a cause, as

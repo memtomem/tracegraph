@@ -1053,6 +1053,23 @@ def test_an_interaction_that_is_itself_propagated_is_not_joined(tmp_path):
     assert sorted(_listed(result.output)[0]) == [["r"], ["x"]]
 
 
+def test_a_second_failed_request_counts_even_when_its_parent_is_declared(tmp_path):
+    doc = _turn(_failed_request("q"), _failed_request("r", start=2000))
+    interaction, _, declared = _spans(doc)
+    interaction["attributes"].append(_attr("graph.node.id", "turn"))
+    declared["attributes"].append(_attr("graph.node.parent_id", "turn"))
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert sorted(_listed(result.output)[0]) == [["i"], ["q"]]
+
+
+def test_openinference_spans_with_the_same_names_and_kinds_are_joined_too(tmp_path):
+    doc = _turn(_failed_request("r"))
+    for span, kind in zip(_spans(doc), ("AGENT", "LLM"), strict=True):
+        _reads_as_openinference(span, kind)
+    result = _cli("analyze", _artifact(tmp_path, doc, "run"))
+    assert _listed(result.output)[0] == [["r", "i"]]
+
+
 @pytest.mark.parametrize("tool_inside", ["i", "w"])
 def test_the_limit_counts_a_pair_as_one_entry(tmp_path, tool_inside):
     # A failed tool one level deeper is listed before the pair, one beside it after.
@@ -1061,7 +1078,7 @@ def test_the_limit_counts_a_pair_as_one_entry(tmp_path, tool_inside):
     order = [["r", "i"], ["x"]] if tool_inside == "i" else [["x"], ["r", "i"]]
     one = _cli("analyze", run, "--limit", 1).output
     assert _listed(one) == (order[:1], order[0])
-    assert "1 more entry not shown; use --limit 2 to show all." in " ".join(one.split())
+    assert "1 more failure candidate(s) not shown; use --limit 2 to show all." in " ".join(one.split())
     assert "No JSON report saved" in one
     both = _cli("analyze", run, "--limit", 2).output
     assert _listed(both) == (order, [*order[0], *order[1]])

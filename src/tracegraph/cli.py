@@ -682,8 +682,10 @@ def _failure_entries(nt: NormalizedTrace, report: AnalysisReport) -> list[list[F
     Claude Code marks the interaction failed when a request ends it, so one failure is two
     primary findings. Containment does not prove that, so the pair is display only: the report
     keeps both, and an interaction stays on its own when it recorded a message or holds another
-    failed request. A message left out by ``--redact-errors`` counts as none. Phoenix input
-    is never joined: it does not carry Claude Code's convention and never keeps a message.
+    failed request, or when more than containment leads to the request. A message left out by
+    ``--redact-errors`` counts as none. Steps are matched by name and kind, so OpenInference
+    spans that carry the same ones are joined too. Phoenix input never is: it does not carry
+    Claude Code's convention and never keeps a message.
     """
     if nt.trace.source_kind == "phoenix_cli":
         return [[finding] for finding in report.primary_failures]
@@ -697,7 +699,7 @@ def _failure_entries(nt: NormalizedTrace, report: AnalysisReport) -> list[list[F
         ):
             continue
         for edge in causes.get(step.step_id, []):
-            if edge.origin is EdgeOrigin.SPAN_PARENT_FALLBACK:
+            if edge.origin is not EdgeOrigin.SPAN_LINK:  # a link does not put it inside
                 failed_inside.setdefault(edge.dst, []).append(step.step_id)
 
     enclosing: dict[str, str] = {}  # request -> interaction
@@ -707,7 +709,7 @@ def _failure_entries(nt: NormalizedTrace, report: AnalysisReport) -> list[list[F
             (outer.kind, outer.name) == (StepKind.AGENT, "claude_code.interaction")
             and "error_msg" in outer.unknown_fields
             and len(requests) == 1
-            and len(causes[request]) == 1
+            and [edge.origin for edge in causes[request]] == [EdgeOrigin.SPAN_PARENT_FALLBACK]
             and outer_id in primary
         ):
             enclosing[request] = outer_id
@@ -822,8 +824,8 @@ def _render_analysis(
             _print_evidence(f"    step_id: {_argument_text(outer.step.step_id)}")
     remaining = len(entries) - limit
     if remaining > 0:
-        console.print(f"  [dim]… {remaining} more {'entry' if remaining == 1 else 'entries'} "
-                      f"not shown; use --limit {len(entries)} to show all.[/]")
+        console.print(f"  [dim]… {remaining} more failure candidate(s) not shown; "
+                      f"use --limit {len(entries)} to show all.[/]")
     if report.propagated_failures:
         names = ", ".join(escape(item.name or item.kind) for item in report.propagated_failures)
         console.print(f"  [dim]propagated/context errors: {names}[/]")
@@ -1564,7 +1566,7 @@ def analyze_command(
     baseline: str = typer.Option(None, "--baseline", help="Explicit artifact, OTLP export, or Phoenix export baseline."),
     baseline_trace: str = typer.Option(None, "--baseline-trace", help="Trace id in a multi-trace OTLP or Phoenix baseline; on an artifact it must be the artifact's own."),
     json_out: Path = typer.Option(None, "--json-out", help="Write deterministic body-free JSON report."),
-    limit: int = typer.Option(3, "--limit", "-l", help="Entries to investigate rendered in the terminal (a joined pair is one)."),
+    limit: int = typer.Option(3, "--limit", "-l", help="Failure candidates to investigate rendered in the terminal."),
 ) -> None:
     """Automatically diagnose failures, retries, telemetry, and an optional baseline."""
     if limit <= 0:
