@@ -6,6 +6,19 @@ The **artifact** schema version and the **report**/**review-candidate** JSON sch
 separate contracts from this version number; changes to any of them are called out
 explicitly.
 
+## Unreleased
+
+### Changed
+
+- **`analyze` lists a failed Claude Code request once.** Claude Code marks the interaction
+  around a failed request failed as well, so one failure was listed as two. The terminal now
+  lists the interaction under the request, as "also marked failed", when it is the only
+  failed request directly inside, nothing else is recorded as its cause and the interaction
+  recorded no message of its own (not checked in an artifact ingested with
+  `--redact-errors`). Both step ids and `explain` commands stay, and `--limit` counts the
+  pair as one entry. Phoenix input is listed as before. The JSON report, the failure
+  classification and every other command are unchanged. (#217)
+
 ## 0.11.0 - 2026-12-25
 
 ### Changed

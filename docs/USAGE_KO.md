@@ -437,10 +437,18 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
 
 측정한 export의 모양과 거기서 따라 나오는 것:
 
-- **edge가 containment입니다.** span parent 말고는 원인이 실려 있지 않아서 모든 edge의 origin이
-  `span_parent_fallback`이고, `analyze`는 실패를 전파된 것으로 판정하지 않고 각각 조사 후보로 냅니다.
-  패턴은 이 edge를 따라 다른 edge와 똑같이 맞습니다. `tool-retry-failure`에는 `retry:` 표식 step이
-  필요한데 이 export에는 없고, 반복 heuristic은 한 도구의 호출이 서로 중첩된 경우에 맞을 수 있습니다.
+- **edge가 containment입니다.** span parent 말고는 원인이 실려 있지 않아서 모든 edge의
+  origin이 `span_parent_fallback`이고, `analyze`는 실패를 전파된 것으로 판정하지 않고
+  각각 조사 후보로 냅니다. 터미널에서는 한 가지 경우만 한 항목으로 묶습니다. 요청이 실패하면 Claude
+  Code는 그 요청을 감싼 interaction도 실패로 표시하므로, interaction을 요청 아래에 "also
+  marked failed"로 보이고 step id와 `explain` 명령은 따로 남깁니다. interaction
+  바로 안에 실패한 요청이 하나뿐이고, 그 요청에 기록된 원인이 이 포함 관계뿐이며, interaction에 오류
+  메시지가 없을 때만 묶습니다(메시지가 있으면 별개의 실패일 수 있습니다). `--redact-errors`는
+  메시지를 지우므로 그런 artifact에서는 메시지를 확인하지 않습니다. 이름과 kind로 맞추므로 같은 이름과
+  kind를 가진 OpenInference span도 묶이지만, Phoenix 입력은 묶지 않습니다. JSON
+  보고서에는 둘 다 primary로 남습니다. 패턴은 이 edge를 따라 다른 edge와 똑같이 맞습니다.
+  `tool-retry-failure`에는 `retry:` 표식 step이 필요한데 이 export에는 없고, 반복
+  heuristic은 한 도구의 호출이 서로 중첩된 경우에 맞을 수 있습니다.
 - **span link가 다른 trace를 가리킵니다.** 요청 span마다 다른 trace의 span을 가리키는 link가
   있습니다. tracegraph는 그런 link에 원인을 기록하지 않고 ingest 때 알립니다
   (`otlp.foreign_trace_link`). 같은 trace 안에 있는 다른 span을 가리키는 link는 다른 span에서와 같이 원인입니다.

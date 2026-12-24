@@ -34,7 +34,11 @@ from tracegraph import artifact
 from tracegraph.input_validation import loads as load_json
 from tracegraph.analysis import PRESETS
 from tracegraph.analysis import check as regression_check
-from tracegraph.analysis.diagnose import HEURISTIC_PARENT_FIDELITY_WARNING, AnalysisReport
+from tracegraph.analysis.diagnose import (
+    HEURISTIC_PARENT_FIDELITY_WARNING,
+    AnalysisReport,
+    FailureFinding,
+)
 from tracegraph.analysis.diagnose import has_heuristic_edges
 from tracegraph.analysis.diagnose import analyze as build_analysis
 from tracegraph.analysis.diagnose import save_atomic as save_analysis_report
@@ -45,8 +49,16 @@ from tracegraph.analysis import diff as tree_diff
 from tracegraph.analysis import explain as explain_chain
 from tracegraph import __version__
 from tracegraph.analysis import default_label, structure_only
-from tracegraph.model import EdgeType, NormalizedTrace, RawTrace, StepSource, StepStatus
-from tracegraph.normalize import normalize, validate_normalized
+from tracegraph.model import (
+    EdgeOrigin,
+    EdgeType,
+    NormalizedTrace,
+    RawTrace,
+    StepKind,
+    StepSource,
+    StepStatus,
+)
+from tracegraph.normalize import incoming_edges_by_step, normalize, validate_normalized
 from tracegraph.review_candidates import build_report as build_candidate_report
 from tracegraph.review_candidates import is_review_exportable
 from tracegraph.review_candidates import save_atomic as save_candidate_report
@@ -663,8 +675,55 @@ def _is_descriptor_alias(source: str) -> bool:
         path = os.path.join(os.path.dirname(path), target)
     return False
 
+def _failure_entries(nt: NormalizedTrace, report: AnalysisReport) -> list[list[FailureFinding]]:
+    """The primary failures as the terminal lists them: one per entry, except that a failed
+    Claude Code interaction joins the entry of the one failed request directly inside it.
+
+    Claude Code marks the interaction failed when a request ends it, so one failure is two
+    primary findings. Containment does not prove that, so the pair is display only: the report
+    keeps both, and an interaction stays on its own when it recorded a message or holds another
+    failed request, or when more than containment leads to the request. A message left out by
+    ``--redact-errors`` counts as none. Steps are matched by name and kind, so OpenInference
+    spans that carry the same ones are joined too. Phoenix input never is: it does not carry
+    Claude Code's convention and never keeps a message.
+    """
+    if nt.trace.source_kind == "phoenix_cli":
+        return [[finding] for finding in report.primary_failures]
+    steps = nt.steps_by_id()
+    causes = incoming_edges_by_step(nt.edges_of(EdgeType.CAUSED_BY))
+    primary = {finding.step.step_id: finding for finding in report.primary_failures}
+    failed_inside: dict[str, list[str]] = {}  # interaction -> the failed requests in it
+    for step in nt.steps:
+        if (step.kind, step.name, step.status) != (
+            StepKind.LLM, "claude_code.llm_request", StepStatus.ERROR
+        ):
+            continue
+        for edge in causes.get(step.step_id, []):
+            if edge.origin is not EdgeOrigin.SPAN_LINK:  # a link does not put it inside
+                failed_inside.setdefault(edge.dst, []).append(step.step_id)
+
+    enclosing: dict[str, str] = {}  # request -> interaction
+    for outer_id, requests in failed_inside.items():
+        outer, request = steps[outer_id], requests[0]
+        if (
+            (outer.kind, outer.name) == (StepKind.AGENT, "claude_code.interaction")
+            and "error_msg" in outer.unknown_fields
+            and len(requests) == 1
+            and [edge.origin for edge in causes[request]] == [EdgeOrigin.SPAN_PARENT_FALLBACK]
+            and outer_id in primary
+        ):
+            enclosing[request] = outer_id
+    joined = set(enclosing.values())
+    return [
+        [finding, primary[enclosing[step_id]]] if step_id in enclosing else [finding]
+        for step_id, finding in primary.items()
+        if step_id not in joined
+    ]
+
+
 def _render_next_steps(
     report: AnalysisReport,
+    entries: list[list[FailureFinding]],
     *,
     limit: int,
     source: str | None = None,
@@ -676,15 +735,15 @@ def _render_next_steps(
     """Called only after requested writes succeed; never saves or executes guidance."""
     if json_out is not None:
         _print_evidence("\nSaved JSON report: " + _argument_text(str(json_out)))
-    findings = report.primary_failures[:limit]
-    if not findings:
+    shown = entries[:limit]
+    if not shown:
         return
     console.print("\n[bold]Next investigation steps[/]")
     console.print(
         "  IDs identify evidence, not anonymous data. explain may display raw names/errors; "
         "review before sharing. Recorded predecessors do not prove exception propagation."
     )
-    if json_out is None and len(report.primary_failures) > limit:
+    if json_out is None and len(entries) > limit:
         console.print("  No JSON report saved. Request --json-out with a chosen report path.")
 
     is_artifact = source_kind == "artifact"
@@ -725,13 +784,16 @@ def _render_next_steps(
                 "--trace=" + report.trace_id, "--out=" + target,
             ])
         console.print("  After saving, use the step IDs below.")
-    for finding in findings:
-        _show_investigation_command([
-            "tracegraph", "explain", "--", target, finding.step.step_id,
-        ])
+    for entry in shown:
+        for finding in entry:
+            _show_investigation_command([
+                "tracegraph", "explain", "--", target, finding.step.step_id,
+            ])
 
 
-def _render_analysis(report: AnalysisReport, *, limit: int) -> None:
+def _render_analysis(
+    report: AnalysisReport, entries: list[list[FailureFinding]], *, limit: int
+) -> None:
     status_style = "red" if report.status == StepStatus.ERROR.value else "green"
     console.print(
         f"[bold {status_style}]{escape(report.trace_id)}[/]  "
@@ -739,9 +801,9 @@ def _render_analysis(report: AnalysisReport, *, limit: int) -> None:
     )
 
     console.print("\n[bold]What failed — candidates to investigate[/]")
-    if not report.primary_failures:
+    if not entries:
         console.print("  [green]No error step found.[/]")
-    for finding in report.primary_failures[:limit]:
+    for finding, *enclosing in entries[:limit]:
         step = finding.step
         console.print(f"  [red]✗[/] {escape(step.name or step.kind)} ({step.kind}, step {step.seq})")
         _print_evidence(f"    step_id: {_argument_text(step.step_id)}")
@@ -753,10 +815,17 @@ def _render_analysis(report: AnalysisReport, *, limit: int) -> None:
                 f"    {escape(shown.get(edge.cause, edge.cause))} → "
                 f"{escape(shown.get(edge.effect, edge.effect))}[dim]{escape(origin)}[/]"
             )
-    remaining = len(report.primary_failures) - limit
+        for outer in enclosing:
+            console.print(
+                "    enclosing step is also marked failed: "
+                f"{escape(outer.step.name or outer.step.kind)} "
+                f"({outer.step.kind}, step {outer.step.seq})"
+            )
+            _print_evidence(f"    step_id: {_argument_text(outer.step.step_id)}")
+    remaining = len(entries) - limit
     if remaining > 0:
         console.print(f"  [dim]… {remaining} more failure candidate(s) not shown; "
-                      f"use --limit {len(report.primary_failures)} to show all.[/]")
+                      f"use --limit {len(entries)} to show all.[/]")
     if report.propagated_failures:
         names = ", ".join(escape(item.name or item.kind) for item in report.propagated_failures)
         console.print(f"  [dim]propagated/context errors: {names}[/]")
@@ -1513,10 +1582,11 @@ def analyze_command(
         _load_analysis_source(baseline, baseline_trace, option="--baseline-trace") if baseline else None
     )
     report = build_analysis(nt, baseline=baseline_nt)
-    _render_analysis(report, limit=limit)
+    entries = _failure_entries(nt, report)
+    _render_analysis(report, entries, limit=limit)
     if json_out:
         _save_report(report, json_out)
-    _render_next_steps(report, limit=limit, source=source,
+    _render_next_steps(report, entries, limit=limit, source=source,
                        source_kind=loaded.source, json_out=json_out)
 
 
@@ -1635,13 +1705,14 @@ def phoenix_diagnose(
         err_console.print(f"[bold red]FAIL[/] {escape(str(exc))}")
         raise typer.Exit(1) from exc
     report = build_analysis(nt, baseline=baseline_nt)
-    _render_analysis(report, limit=limit)
+    entries = _failure_entries(nt, report)
+    _render_analysis(report, entries, limit=limit)
     if save_artifact:
         _save_artifact(nt, save_artifact)
         _print_evidence("\nSaved artifact: " + _argument_text(str(save_artifact)))
     if json_out:
         _save_report(report, json_out)
-    _render_next_steps(report, limit=limit, saved_artifact=save_artifact,
+    _render_next_steps(report, entries, limit=limit, saved_artifact=save_artifact,
                        json_out=json_out, project=project)
 
 
