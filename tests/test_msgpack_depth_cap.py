@@ -98,7 +98,7 @@ def test_containers_are_counted_across_extension_payloads():
     assert refused(stacked(levels + 1, per))
 
 
-@pytest.mark.parametrize("code", [0, 1, 2, 3, 4, 5, 6, 7, 42, -1])
+@pytest.mark.parametrize("code", [0, 1, 2, 3, 4, 5, 6, 7, 8, 42, -1])
 def test_extension_depth_at_the_cap_passes_and_one_more_is_refused(code):
     # Every code is descended, including ones the installed hook does not unpack.
     assert not refused(ext_chain(MAX_MSGPACK_EXT_DEPTH, code))
@@ -342,10 +342,44 @@ def test_random_values_are_refused_exactly_past_each_cap(monkeypatch):
             assert refused(value), value
 
 
+def _installed_codes() -> set[int]:
+    return {v for k, v in vars(jsonplus).items() if k.startswith("EXT_") and isinstance(v, int)}
+
+
 def test_the_installed_serializer_has_the_extension_codes_this_was_measured_against():
     # Not a safety check: every code is descended. A new code means re-measuring the caps.
-    codes = {v for k, v in vars(jsonplus).items() if k.startswith("EXT_") and isinstance(v, int)}
-    assert codes == set(range(8))
+    # langgraph-checkpoint 4.4.0 added code 8, a reference to a transcript stored elsewhere.
+    assert _installed_codes() in (set(range(8)), set(range(9)))
+
+
+def test_a_transcript_reference_at_both_caps_decodes():
+    reference = ext(8, ormsgpack.packb(["transcript", 3]))
+    value = reference
+    for _ in range(MAX_MSGPACK_EXT_DEPTH - 1):
+        value = constructor(1, arrays(7, value))
+    value = arrays(7, value)
+    assert not refused(value)
+    assert refused(b"\x91" + value)
+    assert refused(ext(7, value))
+
+    leaf = _inert_serde().loads_typed(("msgpack", value))
+    lists = 0
+    while isinstance(leaf, list):
+        (leaf,) = leaf
+        lists += 1
+    assert lists == 7 * MAX_MSGPACK_EXT_DEPTH  # nothing on the way down was dropped
+    if 8 in _installed_codes():
+        assert (leaf.transcript_id, leaf.head) == ("transcript", 3)
+    else:
+        assert leaf is None  # a code the hook does not know
+
+
+@pytest.mark.skipif(8 not in _installed_codes(), reason="needs langgraph-checkpoint 4.4.0")
+def test_a_transcript_reference_does_not_nest_in_itself():
+    # Its payload is unpacked without a hook. If that changes, code 8 nests like the others.
+    inner = ext(8, ormsgpack.packb(["transcript", 3]))
+    with pytest.raises(ValueError):
+        _inert_serde().loads_typed(("msgpack", ext(8, b"\x92" + inner + b"\x03")))
 
 
 # --- `ingest --sqlite` ---------------------------------------------------------------------
