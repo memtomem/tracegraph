@@ -223,7 +223,7 @@ def from_obj(payload: object) -> NormalizedTrace:
     return nt
 
 
-def _checked_dumps(nt: NormalizedTrace) -> str:
+def checked_dumps(nt: NormalizedTrace) -> str:
     """Serialize ``nt`` only if tracegraph's own readers would accept the result.
 
     Pydantic does not revalidate on attribute assignment, so a trace changed in place after it
@@ -243,12 +243,12 @@ def _checked_dumps(nt: NormalizedTrace) -> str:
 
 def save(nt: NormalizedTrace, path: str | Path) -> None:
     """Write an artifact; refuses, before writing, one the readers would reject."""
-    Path(path).write_text(_checked_dumps(nt), encoding="utf-8")
+    Path(path).write_text(checked_dumps(nt), encoding="utf-8")
 
 
 def save_atomic(nt: NormalizedTrace, path: str | Path, *, replace: bool = True) -> None:
     """Validate and atomically replace an artifact without leaving partial output."""
-    write_text_atomic(Path(path), _checked_dumps(nt), replace=replace)
+    write_text_atomic(Path(path), checked_dumps(nt), replace=replace)
 
 
 def load(path: str | Path) -> NormalizedTrace:

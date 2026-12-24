@@ -365,7 +365,7 @@ uv run tracegraph inspect otlp.json
 `tool_name` 속성 값입니다(아래 "Claude Code trace 읽기").
 
 파일 안에 trace가 여러 개 있으면 `--trace`로 trace id를 지정합니다. 지정하지 않으면 발견된
-trace id 목록과 함께 종료 코드 2로 끝납니다. artifact는 trace를 하나만 담으므로, artifact에
+trace id 목록과 함께 종료 코드 2로 끝납니다(전부 읽는 `ingest-otlp --out-dir`은 아래에 있습니다). artifact는 trace를 하나만 담으므로, artifact에
 `--trace`(baseline이면 `--baseline-trace`)를 주면 그 artifact의 trace id와 같아야 합니다. 다르면
 보고서나 artifact를 쓰지 않고 종료 코드 2로 끝납니다(`analyze`, `check`, `ingest-phoenix` 공통).
 
@@ -373,6 +373,17 @@ trace id 목록과 함께 종료 코드 2로 끝납니다. artifact는 trace를 
 uv run tracegraph analyze otlp_trace.json --trace agent-trace-1
 uv run tracegraph ingest-otlp --file otlp_trace.json --trace agent-trace-1 --out otlp.json
 ```
+
+export에 든 trace를 전부 artifact로 만들려면 `--out-dir`에 전용 디렉터리를 줍니다.
+
+```bash
+uv run tracegraph ingest-otlp --file otlp_trace.json --out-dir runs/
+```
+
+trace마다 파일 하나를 쓰고, 같은 이름의 파일은 `--out`처럼 교체하며, 지우는 파일은 없습니다. 읽을 수 없는 trace는
+id와 이유를 stderr에 알리고 나머지를 계속합니다. `--strict`를 붙이면 하나라도 읽을 수 없을 때 아무것도 쓰지 않고
+exit 2로 끝납니다. 아직 실행 중인 trace는 root span이 도착하지 않아 대개 읽을 수 없으므로, 나중에 같은 명령을 다시
+실행하세요. 같은 trace를 담은 파일이 다른 이름으로 함께 있으면 `query`와 `summarize`가 그 디렉터리를 거부합니다.
 
 저장소의 샘플 OTLP 파일은 다음 명령으로 만들 수 있습니다.
 
