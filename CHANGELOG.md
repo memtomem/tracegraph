@@ -10,6 +10,13 @@ explicitly.
 
 ### Changed
 
+- **`analyze` and `phoenix diagnose` list a failed Claude Code request once.** Claude Code
+  marks the interaction around a failed request failed as well, so one failure was listed as
+  two. The terminal now lists the interaction under the request, as "also marked failed", when
+  it is the only failed request directly inside and the interaction recorded no message of its
+  own. Both step ids and `explain` commands stay, and `--limit` counts the pair as one entry.
+  The JSON report, the failure classification and every other command are unchanged. (#217)
+
 - **`ingest-otlp` and `analyze` read Claude Code's own spans.** A span with one of the names
   Claude Code documents for its trace export (`claude_code.interaction`,
   `claude_code.llm_request`, `claude_code.tool`, `claude_code.tool.blocked_on_user`,

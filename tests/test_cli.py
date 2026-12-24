@@ -329,6 +329,30 @@ def test_phoenix_diagnose_uses_read_only_px_and_writes_safe_outputs(tmp_path, mo
     ]
 
 
+def test_phoenix_diagnose_lists_a_failed_request_and_its_interaction_once(monkeypatch):
+    def span(sid, parent, name, kind):
+        return {"name": name, "span_kind": kind, "parent_id": parent, "status_code": "ERROR",
+                "start_time": "2026-01-01T00:00:00Z", "end_time": "2026-01-01T00:00:01Z",
+                "context": {"trace_id": "t", "span_id": sid}, "attributes": {}}
+
+    payload = {"traceId": "t", "spans": [
+        span("i", None, "claude_code.interaction", "AGENT"),
+        span("r", "i", "claude_code.llm_request", "LLM"),
+    ]}
+
+    def fake_run(command, **kwargs):
+        text = "2.0.0" if command[1:] == ["--version"] else json.dumps(payload)
+        return subprocess.CompletedProcess(command, 0, stdout=text, stderr="")
+
+    _patch_px(monkeypatch, fake_run)
+    result = runner.invoke(app, ["phoenix", "diagnose", "t", "--limit", "1"])
+    assert result.exit_code == 0, result.output
+    assert result.output.count("enclosing step is also marked failed") == 1
+    assert "not shown" not in result.output
+    explained = [c[-1] for c in _investigation_commands(result.output) if c[1] == "explain"]
+    assert explained == ["r", "i"]
+
+
 def test_phoenix_diagnose_missing_px_is_actionable(monkeypatch):
     def missing(*args, **kwargs):
         raise FileNotFoundError("px")
@@ -2091,7 +2115,7 @@ def test_investigation_truncation_matches_report_storage(tmp_path, saved):
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output
     flat = " ".join(result.output.split())
-    assert "1 more failure candidate(s) not shown" in flat
+    assert "1 more entry not shown" in flat
     assert "--limit 2" in flat
     assert "in JSON report" not in flat
     assert ("Saved JSON report:" in flat) is saved
