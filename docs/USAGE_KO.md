@@ -361,7 +361,8 @@ uv run tracegraph inspect otlp.json
 `ingest --redact-errors`는 오류 문자열을 artifact에 남기지 않습니다. 실패한 step은 `error` 상태를
 유지하고 `unknown_fields`에 `error_msg`가 들어가므로, 메시지를 읽는 규칙(`timeout` preset)은 이를
 "없음"이 아니라 "알 수 없음"으로 봅니다. 그래서 이렇게 만든 artifact의 보고서는 직접 진단과 다를 수
-있습니다. span·노드 이름은 그대로 기록됩니다.
+있습니다. 이름은 계속 기록됩니다. span·노드 이름은 받은 그대로이고, Claude Code 도구 step은
+`tool_name` 속성 값입니다(아래 "Claude Code trace 읽기").
 
 파일 안에 trace가 여러 개 있으면 `--trace`로 trace id를 지정합니다. 지정하지 않으면 발견된
 trace id 목록과 함께 종료 코드 2로 끝납니다. artifact는 trace를 하나만 담으므로, artifact에
@@ -386,7 +387,89 @@ raw causal graph 기반 `explain`의 차이를 확인하기 좋습니다.
 Phoenix와 tracegraph가 같은 실행을 받으면서 span link까지 보존해야 한다면
 `examples/otel-collector-phoenix-tracegraph.yaml`의 이중 pipeline 예제를 사용합니다.
 Phoenix pipeline은 정상 관찰 데이터를 받고, tracegraph pipeline은 body allowlist를
-적용한 뒤 JSONL로 저장합니다.
+적용한 뒤 JSONL로 저장합니다. 이 allowlist는 OpenInference 속성만 남기고 `status.message`를
+지우므로, 이 경로를 지난 Claude Code span은 `span.type`, `tool_name`, 토큰 수, `cost_usd`를 잃고
+인식되지 않은 span처럼 읽힙니다.
+
+### Claude Code trace 읽기
+
+Claude Code는 자기 trace를 OTLP로 내보낼 수 있습니다(공식
+[monitoring 문서](https://code.claude.com/docs/en/monitoring-usage)가 span을 설명하며 이 기능을
+beta라고 부릅니다). `ingest-otlp`와 `analyze`는 그 span을 변환 없이 읽습니다.
+
+| span | kind | step 이름 | 텔레메트리(span이 보냈을 때) |
+|---|---|---|---|
+| `claude_code.interaction` | `AGENT` | span 이름 | |
+| `claude_code.llm_request` | `LLM` | span 이름 | `gen_ai.usage.input_tokens`·`gen_ai.usage.output_tokens`를 prompt·completion 토큰으로, 둘 다 읽히면 그 합을 total로, `cost_usd`를 USD 비용으로 |
+| `claude_code.tool` | `CHAIN` | span 이름 | |
+| `claude_code.tool.blocked_on_user` | `CHAIN` | span 이름 | |
+| `claude_code.tool.execution` | `TOOL` | `tool_name` 속성 | |
+
+이렇게 읽는 조건은 세 가지입니다. span 이름이 위 표에 있고, 문자열로 보낸 `span.type` 속성이
+이름에서 `claude_code.`를 뺀 값과 같고, `openinference.span.kind`가 없어야 합니다.
+`openinference.span.kind`와 마찬가지로 규약을 읽는 것이라, 어느 프로그램이 내보냈는지는 확인하지
+않습니다. 그 밖의 span과 OpenInference kind를 선언한 span(값이 무엇이든)은 전과 같이 읽습니다.
+
+토큰과 비용은 따로 고릅니다. 요청 span에 tracegraph가 읽는 OpenInference 토큰 속성 값이 하나라도
+있으면 토큰은 그것만 읽고, OpenInference 비용 속성이나 `llm.cost.currency` 값이 있으면 비용은 그것만
+읽습니다. 그래서 토큰 판독도 비용 판독도 두 규약을 섞지 않으며 `cost_usd`에 다른 속성의 통화를 붙이지
+않습니다. 고른 속성만 봅니다. 고른 값이 왔는데 읽을 수 없으면 OpenInference와 같은 방식으로
+공시하고(`otlp.unreadable_token_count`, `otlp.unreadable_total_cost`), 고르지 않은 값은 무시합니다.
+Claude Code의 두 토큰 수는 OTLP 정수로, `cost_usd`는 OTLP 숫자로 와야 합니다. 다른 값 타입에 담긴 숫자 문자열, boolean,
+64비트를 넘는 정수는 읽을 수 없는 값입니다. OpenInference 값은 다른 span에서와 같이 너그럽게 읽습니다.
+
+이 텔레메트리 속성은 Claude Code 2.1.354가 보내는 것을 관측한 것입니다. 공식 문서는 `cost_usd`를
+span이 아니라 요청 event의 속성으로 적고 있고, 실패한 요청에는 셋 다 없었으며, 측정한 요청에서 input
+수는 캐시 토큰을 포함했습니다. 텔레메트리가 일부 step에만 있는 다른 trace와 마찬가지로
+`analyze --baseline`은 합계는 보여 주지만 그 차이(delta)는 내지 않습니다.
+
+Claude Code는 실패한 도구 호출을 execution span에 기록하고 바깥 호출 span(`claude_code.tool`)은
+unset으로 둡니다. 그래서 execution span이 `TOOL` step이고, `tool-failure`·`summarize`·`check`는
+실패한 호출을 그 도구 이름으로 셉니다. 실패한 요청은 status가 `error`인 `LLM` step입니다. status는
+다른 span과 똑같이 span status와 exception event로만 정합니다. `tool_name`이 없거나 비어 있거나
+문자열로 오지 않은 도구 step은 이름이 없고 `unknown_fields`에 `name`이 들어갑니다. 그런 step은 다른
+step과 "같은 도구"가 될 수 없고, `summarize`는 그런 실패를 `unknown name`으로 묶으며, `check`는 그
+실패를 총수에는 넣지만 어느 도구의 것인지 가리지 못합니다. 실패가 없는 실행과 비교하면
+`failures-not-increased`가 FAIL이고(모두 알려진 baseline보다 실패가 많을 때도 같습니다), 실패 수가
+같은 실행이나 자기 자신과 비교하면 `INSUFFICIENT_EVIDENCE`입니다. 다만 실패 수가 같아도 이름을 아는
+도구의 실패가 모두 알려진 baseline보다 늘었으면 그것만으로 FAIL입니다.
+preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
+
+측정한 export의 모양과 거기서 따라 나오는 것:
+
+- **edge가 containment입니다.** span parent 말고는 원인이 실려 있지 않아서 모든 edge의 origin이
+  `span_parent_fallback`이고, `analyze`는 실패를 전파된 것으로 판정하지 않고 각각 조사 후보로 냅니다.
+  패턴은 이 edge를 따라 다른 edge와 똑같이 맞습니다. `tool-retry-failure`에는 `retry:` 표식 step이
+  필요한데 이 export에는 없고, 반복 heuristic은 한 도구의 호출이 서로 중첩된 경우에 맞을 수 있습니다.
+- **span link가 다른 trace를 가리킵니다.** 요청 span마다 다른 trace의 span을 가리키는 link가
+  있습니다. tracegraph는 그런 link에 원인을 기록하지 않고 ingest 때 알립니다
+  (`otlp.foreign_trace_link`). 같은 trace 안에 있는 다른 span을 가리키는 link는 다른 span에서와 같이 원인입니다.
+- **턴의 root span이 마지막에 옵니다.** Claude Code는 턴이 끝날 때 `claude_code.interaction` span을
+  내보내는 것으로 관측됐습니다. 그 전에는 그 바로 아래 span들이 export에 없는 parent를 가리키고, 그런
+  span이 있는 trace는 전과 같이 불완전한 export로 거부됩니다.
+- **검토 후보는 fail-closed 그대로입니다.** 실패한 도구 step이 이제 `tool-failure`에 맞으므로, 그런
+  실행에서 `export-review-candidates tool-failure`는 더 이상 빈 보고서를 내지 않습니다. trace에
+  `syncmill.run_id`가 없으면 `has no run_id`로 종료 코드 2가 됩니다. run id가 있을 때는 `Bash`처럼
+  이름은 있지만 `server::tool` 형태가 아닌 도구가 `without a server-qualified tool_key`로, 이름이 없는
+  도구가 `an unnamed or non-TOOL endpoint`로 거부됩니다. 실패한 도구 호출이 없는 실행은 전처럼 빈
+  보고서를 냅니다.
+
+도구 step의 `tool_name`은 `--redact-errors`와 관계없이 받은 그대로 artifact에 저장되고,
+`inspect`·`explain`·`query`·`diff`는 가리지 않고 출력합니다. MCP 도구라면 서버 이름이 들어
+있습니다(`mcp__<server>__<tool>`). 보고서에는 `safe-v1`의 이름 규칙이 적용됩니다. ASCII 영문자·숫자와
+`_.:/#@-`로 된 200자 이하의 이름은 그대로 남고(보통의 MCP 도구 이름이 여기에 해당합니다) 그 밖의
+이름은 별칭으로 바뀝니다. 그러니 보고서를 공유하기 전에 도구 이름을 확인합니다. 호출의 나머지 두 span에 있는 `tool_name`은 읽지 않습니다.
+
+이 판독이 생기기 전에 ingest한 artifact와 그 뒤에 ingest한 artifact는 같은 span을 다르게
+기술하므로, 비교하기 전에 양쪽을 다시 ingest합니다. 도구 호출이 실패한 실행의 export 하나를 두
+방식으로 읽어 잰 결과: `check` 규칙은 하나도 FAIL하지 않습니다. 열두 규칙 중 새 artifact가
+current일 때 여덟 개, 반대 방향에서 두 개가 PASS입니다.
+`failures-not-increased`, `pattern-not-increased:tool-failure`, `pattern-not-increased:error`,
+`topology-unchanged`는 양방향 모두 `INSUFFICIENT_EVIDENCE`입니다. 나머지 preset 규칙은 새로 ingest한
+artifact가 current일 때 PASS이고, 반대 방향에서는 `timeout`만 빼고 `INSUFFICIENT_EVIDENCE`입니다.
+`topology-unchanged:shape`는 PASS입니다. `diff`는 이름이 바뀐 execution step을 보고하고
+(`--structure`는 보고하지 않습니다), `analyze --baseline`은 그 실행의 step 열 개를 한쪽에서 없어지고
+다른 쪽에서 새로 생긴 것으로 보고하며 `tool-failure` 매치를 하나 더 셉니다.
 
 ## LadybugDB/Cypher 백엔드 사용하기
 
@@ -566,8 +649,8 @@ current: recorded task markers: 1 interrupted · 1 scheduled; trace status repor
   없으면 `{"gaps": []}`로 남으므로 "기록했고 공시할 것이 없었음"과 "기록하지 않음"이
   구분됩니다. step 하나의 값을 대신 채운 경우는 gap이 아니라 아래 `unknown_fields`에 남습니다.
 - `steps[].unknown_fields`: adapter가 값을 대신 채운 필드입니다. `kind`·`name`(인식되는
-  OpenInference kind나 쓸 수 있는 이름이 없는 span, 식별자 형태가 아니라 버려진 Phoenix 이름,
-  귀속하지 못한 LangGraph task), `error_msg`(OTLP의 `"error"` 대체 문구, 보관하지 않은 메시지,
+  OpenInference kind도 없고 Claude Code 규약도 따르지 않는 span, 쓸 수 있는 이름이 없는 span,
+  `tool_name`을 읽을 수 없는 Claude Code 도구 step, 식별자 형태가 아니라 버려진 Phoenix 이름, 귀속하지 못한 LangGraph task), `error_msg`(OTLP의 `"error"` 대체 문구, 보관하지 않은 메시지,
   LangGraph의 "직렬화되지 않은 예외" 표시)가 있습니다.
 - LangGraph checkpoint는 자기를 쓴 노드를 기록하지 않습니다. 이름은 부모 checkpoint의 routing
   채널에서 추론하므로(병렬이면 여러 후보 중 첫 번째, `Send`·update면 없음) input checkpoint와 그

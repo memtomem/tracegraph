@@ -10,6 +10,71 @@ explicitly.
 
 ### Changed
 
+- **`ingest-otlp` and `analyze` read Claude Code's own spans.** A span with one of the names
+  Claude Code documents for its trace export (`claude_code.interaction`,
+  `claude_code.llm_request`, `claude_code.tool`, `claude_code.tool.blocked_on_user`,
+  `claude_code.tool.execution`), a `span.type` attribute sent as text and equal to that name
+  without `claude_code.`, and no `openinference.span.kind` used to be a `CHAIN` step with
+  `kind` in `unknown_fields`, named by its span name, with none of the tokens or cost Claude
+  Code sends. It is now read by that convention: the interaction is an `AGENT` step, a request
+  an `LLM` step, the tool call and its permission wait `CHAIN` steps, and the execution span,
+  which is where Claude Code records a failed call, the `TOOL` step, named by its `tool_name`
+  attribute. A request's `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` are its
+  prompt and completion tokens, their sum its total when both are readable, and its `cost_usd`
+  its cost in USD. On a real export of a run whose first Bash call failed, 0.10.0 printed
+  `10 steps · 0 tool · 1 error`, `✗ claude_code.tool.execution (CHAIN, step 4)` and
+  `tokens=unavailable · cost=unavailable`, and `query tool-failure` found nothing (exit 1).
+  The same export now reads `10 steps · 2 tool · 1 error`, `✗ Bash (TOOL, step 4)` and
+  `tokens=81129 · cost=0.075603599999999996 USD`, and `query tool-failure` finds that call.
+
+  The convention is read the way `openinference.span.kind` is: which program exported the span
+  is not checked. Every other span is read as before, and so is a span that declares an
+  OpenInference kind, whatever its value. Tokens and cost are selected separately: a request
+  that carries a value under one of the OpenInference token attributes has its tokens read
+  from those alone, and one that carries a value under an OpenInference cost attribute or
+  `llm.cost.currency` has its cost read from those alone, so `cost_usd` never takes a currency
+  from another attribute. Only the selected attributes are looked at: a selected
+  `gen_ai.usage.*` count or `cost_usd` that was sent but cannot be read is disclosed under the
+  existing `otlp.unreadable_token_count` and `otlp.unreadable_total_cost`, and such a cost
+  withholds the run's total. These two counts must be sent as OTLP integers and `cost_usd` as an OTLP
+  number: numeric text under another value type, a boolean or an integer outside 64 bits is
+  unreadable. A tool step whose `tool_name` is missing, blank or not sent as text has no name
+  and lists `name` in `unknown_fields`. Edges, status, span links and the
+  schema version an artifact needs are read as before, and 0.10.0 `validate` accepts the
+  artifacts. Phoenix exports are read as before.
+
+  Before you upgrade:
+
+  - **Ingest both sides again before comparing.** An export ingested by this version gives
+    another artifact, and another `artifact_digest`, than the same export ingested by 0.10.0.
+    Measured with one side from each, on the export above: no `check` rule fails; of the
+    twelve, eight pass with the new artifact as the current run and two the other way round. `failures-not-increased`, `pattern-not-increased:tool-failure`,
+    `pattern-not-increased:error` and `topology-unchanged` answer `INSUFFICIENT_EVIDENCE` in
+    both directions; the other presets' rules pass with the new artifact as the current run
+    and, `timeout` aside, are insufficient the other way round; `topology-unchanged:shape`
+    passes. `diff` reports the renamed execution steps (`--structure` does not), and
+    `analyze --baseline` reports the run's ten steps as missing on one side and new on the
+    other, with one more `tool-failure` match.
+  - **`export-review-candidates tool-failure` can now refuse such a run.** A failed Claude Code
+    tool call matches the preset, so a run that gave the empty report (exit 0) is refused
+    (exit 2, nothing written): with `has no run_id` when the trace carries no
+    `syncmill.run_id`; with one, a named tool that is not server-qualified, such as `Bash`,
+    with `without a server-qualified tool_key`, and an unnamed one with
+    `an unnamed or non-TOOL endpoint`. With a run ID and a `server::tool` name that meet the
+    candidate schema, that `tool_name` is the candidate's `tool_key`. A run without a failed tool call still gives the
+    empty report.
+  - **A tool step's name is the `tool_name` attribute, not the span name.** The artifact
+    stores it as sent, also under `--redact-errors`, and `inspect`, `explain`, `query` and
+    `diff` print it unredacted. For an MCP tool it holds the server name
+    (`mcp__<server>__<tool>`). A `safe-v1` report keeps a name of up to 200 ASCII letters, digits and
+    `_.:/#@-` as it is, which covers an ordinary MCP tool name, and replaces any other by an
+    alias, so check tool names before sharing one. The `ingest-otlp --redact-errors` help, README, SECURITY and `docs/USAGE_KO.md` said
+    names are recorded as given and now say this.
+  - **The Collector example keeps none of this.** The allowlist in
+    `examples/otel-collector-phoenix-tracegraph.yaml` drops `span.type`, `tool_name`, the token
+    counts and `cost_usd`, and clears status messages, so Claude Code spans sent through it are
+    read as before.
+
 - **`summarize` and `export-review-candidates` name a directory artifact left out as the
   `--out` file** (#204). When a `*.json` file in a directory input is the `--out` file under
   another name in another directory (a hardlink), it is left out of the run, as in 0.10.0, but
