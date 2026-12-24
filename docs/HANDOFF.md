@@ -1,13 +1,17 @@
 # Tracegraph handoff
 
-## 현재 전달 상태 — 2026-12-25, 0.11.0 준비, `40e5195` 기준 (Asia/Seoul)
+## 현재 전달 상태 — 2026-12-25, `a1a13cf`(v0.11.0) 기준 (Asia/Seoul)
 
 0.10.0(`263f980`) 뒤에 제품 PR 4건(#208·#210·#212·#214), 테스트 PR 1건(#218), 문서·lock PR 5건(#201·#202·#206·#209·#211),
-보안 권고 수정 1건이 착지했다. 이 절은 0.11.0 준비 PR이 쓴 내용이고, 배포 기록은 배포 뒤 문서 PR이 덧붙인다.
+보안 권고 수정 1건이 착지했다. 0.11.0 준비 PR(#219, `a1a13cf`)로 배포했다. 이 절은 준비 PR이 쓴 내용에 배포 기록을 덧붙였다.
 #208·#210과 문서·lock PR의 내용은 아래 0.10.0 절에 있다.
 
-- **다음 세션 시작점:** `tracegraph-mvp`의 최신 커밋. 0.11.0에 들어갈 제품 코드의 마지막 변경은 `40e5195`(GHSA-p537-6gx2-cw8p
+- **다음 세션 시작점:** `tracegraph-mvp`의 최신 커밋. 0.11.0에 들어간 제품 코드의 마지막 변경은 `40e5195`(GHSA-p537-6gx2-cw8p
   수정 병합)이다. `pyproject.toml`의 의존성 범위는 0.10.0과 같다.
+- **0.11.0 공개 완료(2026-12-25).** `agent-tracegraph` 0.11.0이 PyPI 최신이다. `test-v0.11.0`과 `v0.11.0`이 모두 `a1a13cf`를
+  가리킨다. 업그레이드 주의는 [GitHub Release v0.11.0](https://github.com/memtomem/tracegraph/releases/tag/v0.11.0)의 "Before you
+  upgrade"에 있다. GitHub Release를 게시한 뒤(2026-12-24 19:42:54Z) 권고문 GHSA-p537-6gx2-cw8p을 공개했다(19:46:47Z, 영향
+  `= 0.10.0`, 수정 `0.11.0`, severity low). 검증은 아래 "검증 증거"의 "0.11.0 배포" 행.
 - **0.11.0은 minor다.** #210이 stderr 경고와 `--strict` 거부를, #214가 Claude Code span을 읽는 결과를 바꿨다. artifact·report·
   review-candidate schema 버전은 그대로다. 전체 목록은 `CHANGELOG.md`의 `## 0.11.0`이다.
 
@@ -19,6 +23,7 @@
 | #214 | `d5a46b4` | #213: OTLP 어댑터가 Claude Code의 span을 이름과 `span.type`으로 알아본다. 실행 span이 `tool_name`을 이름으로 갖는 `TOOL` step이다 |
 | #218 | `887bfc5` | langgraph-checkpoint 4.4의 msgpack 확장 code 8을 테스트가 받아들인다(테스트만). 2026-12-15·22에 실패한 upstream drift가 이 커밋에서 통과했다 |
 | 권고문 fork PR #1 | `40e5195` | GHSA-p537-6gx2-cw8p: msgpack 상한을 2048/256에서 1024/128로 낮춘다. 권고문 화면에서 병합했고, 트리는 리뷰한 `fdb6ffe`와 같다 |
+| #219 | `a1a13cf` | 0.11.0 준비: 버전·lock, `CHANGELOG.md` `## 0.11.0 - 2026-12-25`, 이 절 |
 
 ### 이번 구간의 결정(2026-12-24~25)
 
@@ -36,15 +41,18 @@
 | 새 스택 테스트 20개, ormsgpack 1.13.1·langgraph-checkpoint 4.4.1 | Python 3.12·3.13·3.14의 macOS·Linux에서 모두 통과. 옛 상한에서는 환경마다 19~20개 실패 |
 | lock 환경의 같은 테스트 | 6개 건너뜀(NumPy 없음, 4.3.1은 code 8을 모름). lock은 ormsgpack 1.12.2라 1.13은 주간 upstream drift에서만 돈다. drift는 ormsgpack을 직접 지정하지 않고 다른 패키지를 올리면서 함께 올라가며, 버전 출력에도 넣지 않는다 |
 | 0.11.0 변경 기록 | 0.10.0과 0.11.0 빌드를 나란히 설치해 비교했다. claims review 1라운드의 지적 7건을 재현하거나 확인해 반영했다 |
+| 0.11.0 배포 | 리허설 run [51652319823](https://github.com/memtomem/tracegraph/actions/runs/51652319823), 배포 run [51653611355](https://github.com/memtomem/tracegraph/actions/runs/51653611355), 둘 다 success. wheel `e73edde62d80395581ffea59503aaafe7e36b2c939d01578b4cff937b78e81cd`, sdist `2c8eecfef8d888457ac3c05f062784004f2bb7bf28d4ce24c081c63ff3836561`가 리허설 build·TestPyPI·배포 build·PyPI에서 같다. 두 인덱스 모두 두 파일의 provenance가 200이다. PyPI에서 새로 설치한 core·cypher 환경(Python 3.12)에서 `verify_wheel.py` PASS |
 
 ### 남은 결정과 후속 항목
 
-1. **0.11.0 배포:** [릴리스 런북](releasing.md). 배포 직후 권고문에 수정 버전 0.11.0을 적고 공개한다. `pypi` 환경 승인과 권고문 공개는
-   소유자만 한다.
+1. **다음 릴리스:** 0.11.0 이후 바뀐 것은 이 배포 기록 문서뿐이다. 절차는 [릴리스 런북](releasing.md)이고, `pypi` 환경 승인은
+   소유자가 한다.
 2. **열린 이슈 4개(소유자 결정 전).** #205(LangGraph 완료 여부 `check` 규칙), #215(`--backend ladybug`의 lone surrogate traceback),
    #216(토큰 합이 4300자리를 넘으면 traceback), #217(Claude Code 모델 요청 실패 하나를 `analyze`가 두 번 표시).
 3. **Claude Code 실측(2026-12-24, 한 대, 약 19시간, 완결된 trace 588개).** 실패한 도구 호출 50건에서 `analyze`·`summarize`는 "도구 이름 ×
    실패 수" 표보다 더 알려 준 것이 없었다. 명령 종류와 이후 성공 여부를 더하는 것이 후보다.
+4. **`orjson` Dependabot 경고 3건(2026-12-25, critical·high·medium).** 수정 버전이 아직 없다. tracegraph 코드는 쓰지 않고, 0.11.0을 새로
+   설치한 환경에도 없다. lock에는 `langgraph-sdk`와 `langsmith`를 거쳐 3.11.9가 들어 있다. 수정판이 나오면 #202처럼 lock만 갱신한다.
 
 ---
 
