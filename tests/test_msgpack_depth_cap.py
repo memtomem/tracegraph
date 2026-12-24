@@ -1,8 +1,8 @@
 """msgpack nesting is capped before LangGraph's decoder sees it.
 
 The checkpoint serializer unpacks every extension payload with a new ``ormsgpack.unpackb`` call.
-ormsgpack refuses more than 1022 levels per call, so stacked extensions nest without bound until
-the C stack overflows and the process dies with no Python exception. ``check_msgpack_depth``
+ormsgpack refuses more than about 1022 levels per call, so stacked extensions nest without bound
+until the C stack overflows and the process dies with no Python exception. ``check_msgpack_depth``
 walks the bytes first and refuses a path with more than ``MAX_MSGPACK_DEPTH`` containers or
 ``MAX_MSGPACK_EXT_DEPTH`` extensions.
 """
@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -106,7 +107,7 @@ def test_extension_depth_at_the_cap_passes_and_one_more_is_refused(code):
 
 
 def test_a_value_at_both_caps_at_once_passes():
-    # 256 constructor extensions, each payload its own array plus seven: 2048 and 256 exactly.
+    # 128 constructor extensions, each payload its own array plus seven: 1024 and 128 exactly.
     at_both = stacked(MAX_MSGPACK_EXT_DEPTH, 7, outer=False)
     assert not refused(at_both)
     assert refused(b"\x91" + at_both)
@@ -299,6 +300,95 @@ def test_tick_runs_during_a_long_walk_and_can_stop_it():
 
     with pytest.raises(ValueError, match="^deadline$"):
         check_msgpack_depth(value, stop)
+
+
+def maps(depth: int, inner: bytes = b"\xc0") -> bytes:
+    return b"\x81\xc0" * depth + inner
+
+
+def _filling_both_caps(code: int, nest, reference: int = 0) -> bytes:
+    """Nested ``code`` extensions sharing the container cap, around ``reference`` containers
+    held by one innermost code-8 extension."""
+    value, levels, own = b"\xc0", MAX_MSGPACK_EXT_DEPTH, 0 if code == 7 else 1
+    if reference:
+        value = ext(8, b"\x92\xa1t" + arrays(reference - 1))
+        levels -= 1
+    each, extra = divmod(MAX_MSGPACK_DEPTH - reference - levels * own, levels)
+    for level in range(levels):
+        body = nest(each + (level < extra), value)
+        if code == 7:
+            value = ext(code, body)
+        elif code == 6:  # [dtype, shape, order, buffer]
+            value = ext(code, b"\x94\xa3<f8" + body + b"\xa1C\xc4\x00")
+        elif code == 3:  # [module, name, arg, method]
+            value = ext(code, b"\x94\xa1m\xa1n" + body + b"\xa1x")
+        else:
+            value = constructor(code, body)
+    return value
+
+
+STACK_SHAPES = {
+    **{(code, nest.__name__, 0): _filling_both_caps(code, nest)
+       for code in range(8) for nest in (arrays, maps)},
+    **{(code, "arrays", held): _filling_both_caps(code, arrays, held)
+       for code in (1, 7) for held in (MAX_MSGPACK_DEPTH // 2, MAX_MSGPACK_DEPTH * 3 // 4)},
+}
+# Counts the unpack calls that finish: the decoder turns an inner failure into a fallback value,
+# so its own success does not show it reached the bottom. Rebuilding an object may still fail.
+_DECODE_ON_A_1_MIB_STACK = """
+import sys, threading
+import ormsgpack
+from langgraph.checkpoint.serde import jsonplus
+from tracegraph.sqlite_snapshot import _inert_serde
+class Counting:
+    finished = 0
+    def __getattr__(self, name):
+        return getattr(ormsgpack, name)
+    def unpackb(self, *args, **kwargs):
+        value = ormsgpack.unpackb(*args, **kwargs)
+        Counting.finished += 1
+        return value
+jsonplus.ormsgpack = Counting()
+serde, value = _inert_serde(), sys.stdin.buffer.read()
+def decode():
+    serde.loads_typed(("msgpack", value))
+    print("decoded", Counting.finished)
+threading.stack_size(1 << 20)
+thread = threading.Thread(target=decode)
+thread.start()
+thread.join()
+"""
+
+
+@pytest.mark.parametrize("shape", STACK_SHAPES, ids=lambda s: f"code-{s[0]}-{s[1]}-{s[2]}")
+def test_a_value_filling_both_caps_decodes_on_a_1_mib_stack(shape):
+    # Stack use per level is the decoder's, so a newer ormsgpack can break this on its own.
+    code, _nest, reference = shape
+    if code == 6:
+        pytest.importorskip("numpy", reason="the decoder reads code 6 only with NumPy")
+    if reference and not hasattr(jsonplus, "EXT_TRANSCRIPT_REF"):
+        pytest.skip("this langgraph-checkpoint does not know code 8")
+    value = STACK_SHAPES[shape]
+    assert not refused(value)
+    assert refused(b"\x91" + value) and refused(ext(7, value))  # exactly at both caps
+    done = subprocess.run([sys.executable, "-c", _DECODE_ON_A_1_MIB_STACK], input=value,
+                          capture_output=True, timeout=60)
+    expected = f"decoded {MAX_MSGPACK_EXT_DEPTH + 1}".encode()
+    assert (done.returncode, done.stdout.strip()) == (0, expected), done.stderr[-500:]
+
+
+@dataclass
+class _Node:
+    child: object = None
+
+
+def test_nested_dataclasses_are_accepted_up_to_the_extension_cap():
+    # What the cap costs a legitimate checkpoint: each dataclass is one extension.
+    node = None
+    for _ in range(MAX_MSGPACK_EXT_DEPTH):
+        node = _Node(node)
+    assert not refused(_inert_serde().dumps_typed(node)[1])
+    assert refused(_inert_serde().dumps_typed(_Node(node))[1])
 
 
 def _random_tree(rng: random.Random, budget: list[int], depth: int = 0):

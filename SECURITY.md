@@ -125,13 +125,15 @@ Two limits on that guarantee:
   checkpoint database from an untrusted source the way you would treat a script from one.
 
 The same path also walks every msgpack value as the saver decodes it, before decoding. The
-serializer unpacks each extension payload with a new call, and the msgpack library's nesting
+serializer unpacks the payload of each extension it knows with a new call, and the msgpack library's nesting
 limit applies per call, so stacked extensions could nest until the C stack overflowed and the
-process died with no Python exception. A value with more than 2048 nested containers on one
-path, counted across extensions, or more than 256 nested extensions is refused with exit 2.
-At those limits every shape we measured still decoded on a 1 MiB stack (Python 3.12-3.14 on
-Linux; macOS was measured at its default stacks); a thread with a smaller stack is outside
-that envelope. Like the allowlist,
+process died with no Python exception. A value with more than 1024 nested containers on one
+path, counted across extensions, or more than 128 nested extensions is refused with exit 2.
+At those limits the values we built to fill them were unpacked to the bottom on a 1 MiB stack (Python 3.12-3.14
+on Linux and macOS, ormsgpack 1.13.1). That is a measurement of those shapes and versions, not
+a bound on every value or a later ormsgpack, and a thread with a smaller stack is outside it.
+In 0.10.0 the limits were 2048 and 256, which held on a 1 MiB stack with ormsgpack 1.12.2 but
+not with 1.13.0 or 1.13.1. Like the allowlist,
 this covers the `ingest` path only: **a saver you pass to `LangGraphCheckpointAdapter`
 yourself decodes unscanned.**
 

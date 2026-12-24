@@ -96,6 +96,16 @@ explicitly.
 
 ### Fixed
 
+- **`ingest --sqlite` refuses msgpack values nested more than 1024 containers or 128 extensions
+  deep, down from 2048 and 256.** ormsgpack 1.13 uses more C stack per level than the 1.12.2 the
+  old limits were measured with: on 1.13.1 a crafted value just inside them needed up to 1.5 MiB,
+  so reading it on a 1 MiB thread could still kill the process, which 0.10.0 said it would not.
+  On an 8 MiB stack, the usual size for the CLI's main thread on macOS and Linux, such values
+  decoded. A value between the old and new limits is now refused with `checkpoint history cannot
+  be decoded (msgpack nesting too deep)` (exit 2). That includes legitimate state: LangGraph
+  writes each nested dataclass or frozenset as an extension of its own, so a checkpoint holding
+  129 of them inside one another no longer ingests. A value without extensions that decoded
+  before still does: ormsgpack's own limit is lower than 1024.
 - **`ingest --sqlite` measures checkpoint metadata in the rows the saver reads** (#207). The
   saver parses metadata with its own `json`, so its depth was checked beforehand by a separate
   query. When `checkpoints` is a view or a virtual table that returns a different value on each

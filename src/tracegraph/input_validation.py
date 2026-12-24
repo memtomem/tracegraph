@@ -17,16 +17,16 @@ MAX_JSON_DEPTH = 9000
 
 #: Deepest container nesting accepted on one path of a msgpack value, counted across the
 #: extension payloads LangGraph's checkpoint serializer unpacks with a fresh ``unpackb`` call.
-#: ormsgpack refuses more than 1022 levels per call, so a value without extensions never
+#: ormsgpack refuses more than about 1022 levels per call, so a value without extensions never
 #: reaches this; stacked extensions start a new 1022 each time, and the decoder then runs out
-#: of C stack with no Python exception. Measured: 3.12 and 3.13 crash from about 76,000
-#: levels on an 8 MiB stack (macOS and Linux), scaling down with the stack (about 97 bytes a
-#: level, 1.37 KB an extension). At this cap and ``MAX_MSGPACK_EXT_DEPTH`` together, arrays,
-#: maps, deep map keys and every extension code still decoded on a 1 MiB stack.
-MAX_MSGPACK_DEPTH = 2048
+#: of C stack with no Python exception. How much stack a level takes depends on the ormsgpack
+#: release: a value at 2048 containers and 256 extensions decoded within 0.75 MiB on 1.12.2 but
+#: needed up to 1.5 MiB on 1.13.1. At this cap and ``MAX_MSGPACK_EXT_DEPTH`` together, the
+#: shapes measured on 1.13.1 needed at most 0.75 MiB; 256 extensions would need up to 1 MiB.
+MAX_MSGPACK_DEPTH = 1024
 
 #: Deepest nesting of msgpack extensions on one path (see ``MAX_MSGPACK_DEPTH``).
-MAX_MSGPACK_EXT_DEPTH = 256
+MAX_MSGPACK_EXT_DEPTH = 128
 
 # Bytes after a type byte before the payload: (length-field size, extra fixed bytes).
 _MSGPACK_SCALAR = {0xC0: 0, 0xC2: 0, 0xC3: 0, 0xCA: 4, 0xCB: 8, 0xCC: 1, 0xCD: 2, 0xCE: 4,
