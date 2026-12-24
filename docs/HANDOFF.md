@@ -45,10 +45,11 @@
 
 ### 남은 결정과 후속 항목
 
-1. **다음 릴리스:** 0.11.0 이후 바뀐 것은 이 배포 기록 문서뿐이다. 절차는 [릴리스 런북](releasing.md)이고, `pypi` 환경 승인은
+1. **다음 릴리스:** 0.11.0 이후 미배포 제품 변경은 #220(`fce1bb6`) 하나다. #217을 고쳐, `analyze`가 Claude Code 모델 요청 실패
+   하나를 한 번만 표시한다(`CHANGELOG.md`의 `## Unreleased`). 절차는 [릴리스 런북](releasing.md)이고, `pypi` 환경 승인은
    소유자가 한다.
-2. **열린 이슈 4개(소유자 결정 전).** #205(LangGraph 완료 여부 `check` 규칙), #215(`--backend ladybug`의 lone surrogate traceback),
-   #216(토큰 합이 4300자리를 넘으면 traceback), #217(Claude Code 모델 요청 실패 하나를 `analyze`가 두 번 표시).
+2. **열린 이슈 3개(소유자 결정 전).** #205(LangGraph 완료 여부 `check` 규칙), #215(`--backend ladybug`의 lone surrogate traceback),
+   #216(토큰 합이 4300자리를 넘으면 traceback).
 3. **Claude Code 실측(2026-12-24, 한 대, 약 19시간, 완결된 trace 588개).** 실패한 도구 호출 50건에서 `analyze`·`summarize`는 "도구 이름 ×
    실패 수" 표보다 더 알려 준 것이 없었다. 명령 종류와 이후 성공 여부를 더하는 것이 후보다.
 4. **`orjson` Dependabot 경고 3건(2026-12-25, critical·high·medium).** 수정 버전이 아직 없다. tracegraph 코드는 쓰지 않고, 0.11.0을 새로
