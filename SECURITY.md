@@ -55,8 +55,8 @@ leaves every error message out and marks it unknown on the step. A step's name i
 either way. It is the span or node name as given, except for a Claude Code tool step (a
 `claude_code.tool.execution` span), whose name is the value of its `tool_name` attribute when
 that is usable text. For an MCP tool that value includes the server name. `inspect`,
-`explain`, `query` and `diff` print it as stored, and a `safe-v1` report keeps it unchanged
-when it is identifier-shaped (up to 200 letters, digits and `_.:/#@-`), which an ordinary MCP
+`explain`, `query` and `diff` print it unredacted, and a `safe-v1` report keeps it unchanged
+when it is identifier-shaped (up to 200 ASCII letters, digits and `_.:/#@-`), which an ordinary MCP
 tool name is.
 `export-review-candidates` is likewise not passed through the report redactor: its
 `tool_key` is the endpoint step's name as the artifact holds it, so the raw span name or that
@@ -66,7 +66,9 @@ never writes; consumers must ignore them rather than store, display or forward t
 **So: if your producer puts prompt text, customer data, or credentials into the span names,
 tool names or exception messages tracegraph reads, those land in the artifact** — the messages
 only when ingested without `--redact-errors`, the step names either way. Treat artifacts with the same care as the
-traces they came from. Reports, not artifacts, are the artifact you share.
+traces they came from. Reports, not artifacts, are the artifact you share, once you have
+checked the names in them: a name is kept by its shape, so an identifier-shaped secret, e-mail
+address or private server name in one is not removed.
 
 Identifiers are not anonymized in either form — trace and step ids are preserved by design,
 because they are what makes a finding traceable back to the run.

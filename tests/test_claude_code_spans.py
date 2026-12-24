@@ -335,6 +335,9 @@ def test_every_fixture_step_reads_as_its_span_says(name):
 def test_structure_and_disclosures_are_as_for_any_other_span(name):
     doc = _fixture(name)
     raw = _ingest(doc)
+    assert [len(s.get("links", [])) for s in _spans(doc)] == [
+        int(s["name"] == "claude_code.llm_request") for s in _spans(doc)
+    ]
     parents = {(s["spanId"], s["parentSpanId"]) for s in _spans(doc) if "parentSpanId" in s}
     assert {(e.src, e.dst) for e in raw.causal_edges} == parents
     assert {e.origin for e in raw.causal_edges} == {EdgeOrigin.SPAN_PARENT_FALLBACK}
@@ -453,7 +456,7 @@ def test_check_decides_between_runs_read_the_same_way(tmp_path):
     )
 
 
-def test_check_across_the_two_readings_of_a_failed_tool_never_fails_and_seldom_decides(tmp_path):
+def test_check_across_the_two_readings_of_a_failed_tool_never_fails(tmp_path):
     doc = _fixture("fail-then-ok")
     new, old = _artifact(tmp_path, doc, "new"), _artifact(tmp_path, _unrecognized(doc), "old")
     every_rule = (
@@ -547,7 +550,7 @@ def test_a_baseline_comparison_reports_request_totals_but_no_deltas(tmp_path):
     assert [deltas[field] for field in withheld] == [None] * 4
 
 
-def test_check_cannot_count_a_failed_tool_it_cannot_name(tmp_path):
+def test_check_counts_a_failed_tool_it_cannot_name_in_the_total_only(tmp_path):
     doc = _doc(_cc("w", None, "tool"), _cc("x", "w", "tool.execution", status=ERROR))
     run = _artifact(tmp_path, doc, "run")
     again = tmp_path / "again.json"
@@ -557,6 +560,34 @@ def test_check_cannot_count_a_failed_tool_it_cannot_name(tmp_path):
         3,
         dict.fromkeys(RULES, UNDECIDED) | {"topology-unchanged:shape": PASS},
     )
+
+    def outcomes(baseline: dict, name: str) -> tuple[int, dict[str, str]]:
+        return _check(tmp_path, run, _artifact(tmp_path, baseline, name), RULES[:3])
+
+    clean = _doc(_cc("w", None, "tool"), _cc("x", "w", "tool.execution", BASH))
+    assert outcomes(clean, "clean") == (1, dict.fromkeys(RULES[:3], FAIL))
+    named = _doc(_cc("w", None, "tool"), _cc("x", "w", "tool.execution", BASH, status=ERROR))
+    assert outcomes(named, "named") == (3, dict.fromkeys(RULES[:3], UNDECIDED))
+
+    # One failure more than a baseline whose failure is known: the total alone settles it.
+    twice = _doc(
+        _cc("w", None, "tool"),
+        _cc("x", "w", "tool.execution", status=ERROR),
+        _cc("y", "w", "tool.execution", status=ERROR),
+    )
+    current = _artifact(tmp_path, twice, "twice")
+    assert _check(tmp_path, current, tmp_path / "named.json", RULES[:3]) == (
+        1, dict.fromkeys(RULES[:3], FAIL),
+    )
+    report = json.loads((tmp_path / "check.json").read_text(encoding="utf-8"))
+    (rule,) = [r for r in report["rules"] if r["rule_id"] == "failures-not-increased"]
+    unnamed = [e for e in rule["evidence"] if e["signature"] is None]
+    assert [(e["current_errors"], e["current_step_ids"]) for e in unnamed] == [(2, ["x", "y"])]
+
+
+def _unwrapped(output: str) -> str:
+    """The text of an error panel, without its border and line wrapping."""
+    return " ".join(output.replace("│", " ").split())
 
 
 def _export(tmp_path: Path, source: Path):
@@ -572,7 +603,7 @@ def test_review_candidates_stay_fail_closed_for_claude_code_runs(tmp_path):
     out.write_text("keep-me\n", encoding="utf-8")
     result, out = _export(tmp_path, _artifact(tmp_path, _fixture("fail-then-ok"), "failing"))
     assert result.exit_code == 2
-    assert "run_id" in result.output
+    assert "has no run_id" in _unwrapped(result.output)
     assert out.read_text(encoding="utf-8") == "keep-me\n"
 
 
@@ -600,11 +631,14 @@ def test_a_review_candidate_takes_its_tool_key_from_the_tool_name(tmp_path):
         }
     ]
 
-    for tool_name, refusal in (("Bash", "server-qualified"), (None, "unnamed")):
+    for tool_name, refusal in (
+        ("Bash", "without a server-qualified tool_key"),
+        (None, "an unnamed or non-TOOL endpoint"),
+    ):
         out.write_text("keep-me\n", encoding="utf-8")
         result, out = _export(tmp_path, _artifact(tmp_path, _attributed_failure(tool_name), "refused"))
         assert result.exit_code == 2
-        assert refusal in result.output
+        assert refusal in _unwrapped(result.output)
         assert out.read_text(encoding="utf-8") == "keep-me\n"
 
 
@@ -767,7 +801,8 @@ def test_a_span_type_that_was_not_sent_as_text_is_not_the_convention():
 
 @pytest.mark.parametrize(
     "value",
-    [{"doubleValue": "NaN"}, {"boolValue": "server::tool"}, {"intValue": "Bash"}, {"stringValue": 7}],
+    [{"doubleValue": "NaN"}, {"boolValue": "server::tool"}, {"intValue": "Bash"}, {"stringValue": 7},
+     {"stringValue": "Bash", "boolValue": True}, "Bash"],
 )
 def test_a_tool_name_that_was_not_sent_as_text_is_no_name(value):
     span = _cc("x", None, "tool.execution")
@@ -895,6 +930,8 @@ def test_a_token_count_is_read_from_an_otlp_integer(value):
         {"intValue": " 12"},
         {"intValue": 2**63},
         {"intValue": "9" * 4301},
+        {"intValue": 1, "stringValue": "x"},
+        123,
         {"arrayValue": {"values": []}},
         {},
     ],
@@ -907,7 +944,10 @@ def test_a_token_count_sent_as_anything_but_an_otlp_integer_is_unreadable(value)
 
 @pytest.mark.parametrize(
     ("value", "cost"),
-    [({"doubleValue": 0.25}, "0.25"), ({"double_value": 0.25}, "0.25"), ({"intValue": 1}, "1"), ({"intValue": "1"}, "1")],
+    [({"doubleValue": 0.25}, "0.25"), ({"double_value": 0.25}, "0.25"), ({"intValue": 1}, "1"), ({"intValue": "1"}, "1"),
+     # JSON may write a whole double without a fraction, at any size.
+     ({"doubleValue": 0}, "0"), ({"doubleValue": 1}, "1"),
+     ({"doubleValue": 10**20}, "1" + "0" * 20), ({"doubleValue": 1e20}, "1" + "0" * 20)],
 )
 def test_a_cost_is_read_from_an_otlp_number(value, cost):
     assert _telemetry(_only(_request_with("cost_usd", value)))[3:] == (cost, "USD")
@@ -923,6 +963,10 @@ def test_a_cost_is_read_from_an_otlp_number(value, cost):
         {"doubleValue": "NaN"},
         {"doubleValue": True},
         {"intValue": 2**63},
+        {"intValue": 1.5},
+        {"intValue": 1e20},
+        {"doubleValue": 0.25, "boolValue": True},
+        0.25,
     ],
 )
 def test_a_cost_sent_as_anything_but_an_otlp_number_is_unreadable(value):
@@ -1085,6 +1129,18 @@ def test_a_claude_code_span_does_not_change_the_schema_version_a_trace_needs():
     assert (request.kind, _telemetry(request)) == (StepKind.LLM, (10, 5, 15, None, None))
 
 
+@pytest.mark.parametrize("runs_of_the_parent_node", [0, 1])
+def test_a_claude_code_span_with_a_certain_parent_needs_no_newer_schema(runs_of_the_parent_node):
+    node = {"graph.node.id": "n"}
+    parent = {"graph.node.parent_id": "n"} if runs_of_the_parent_node else {}
+    doc = _doc(
+        _span("a", None, "node", node if runs_of_the_parent_node else {}),
+        _cc("r", "a", "llm_request", {**parent, IN: 10, OUT: 5}, start=2000),
+    )
+    for read in (doc, _unrecognized(doc)):
+        assert json.loads(artifact.dumps(normalize(_ingest(read))))["schema_version"] == 7
+
+
 def test_a_phoenix_export_does_not_carry_the_convention():
     def span(sid, parent, kind, attrs):
         return {
@@ -1134,10 +1190,12 @@ def test_a_tool_name_is_stored_as_sent_and_reported_through_safe_v1(tmp_path, to
     source = _artifact(tmp_path, doc, "run", "--redact-errors")
     stored = {s["step_id"]: s for s in json.loads(source.read_text(encoding="utf-8"))["trace"]["steps"]}
     assert (stored["x"]["name"], stored["x"]["error_msg"]) == (tool_name, None)
+    assert (stored["x"]["status"], stored["x"]["unknown_fields"]) == ("error", ["error_msg"])
 
     report, memo = tmp_path / "report.json", tmp_path / "memo.md"
     assert _cli("analyze", source, "--json-out", report).exit_code == 0
     (failure,) = json.loads(report.read_text(encoding="utf-8"))["primary_failures"]
     assert failure["step"]["name"] == reported
+    assert (tool_name in report.read_text(encoding="utf-8")) == (reported == tool_name)
     assert _cli("export-incident-memo", source, "--out", memo).exit_code == 0
     assert tool_name not in memo.read_text(encoding="utf-8")

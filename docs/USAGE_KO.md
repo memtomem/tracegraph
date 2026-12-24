@@ -415,8 +415,8 @@ beta라고 부릅니다). `ingest-otlp`와 `analyze`는 그 span을 변환 없�
 읽습니다. 그래서 토큰 판독도 비용 판독도 두 규약을 섞지 않으며 `cost_usd`에 다른 속성의 통화를 붙이지
 않습니다. 고른 속성만 봅니다. 고른 값이 왔는데 읽을 수 없으면 OpenInference와 같은 방식으로
 공시하고(`otlp.unreadable_token_count`, `otlp.unreadable_total_cost`), 고르지 않은 값은 무시합니다.
-토큰 수는 OTLP 정수로, 비용은 OTLP 숫자로 와야 합니다. 다른 값 타입에 담긴 숫자 문자열, boolean,
-64비트를 넘는 정수는 읽을 수 없는 값입니다.
+Claude Code의 두 토큰 수는 OTLP 정수로, `cost_usd`는 OTLP 숫자로 와야 합니다. 다른 값 타입에 담긴 숫자 문자열, boolean,
+64비트를 넘는 정수는 읽을 수 없는 값입니다. OpenInference 값은 다른 span에서와 같이 너그럽게 읽습니다.
 
 이 텔레메트리 속성은 Claude Code 2.1.354가 보내는 것을 관측한 것입니다. 공식 문서는 `cost_usd`를
 span이 아니라 요청 event의 속성으로 적고 있고, 실패한 요청에는 셋 다 없었으며, 측정한 요청에서 input
@@ -429,7 +429,9 @@ unset으로 둡니다. 그래서 execution span이 `TOOL` step이고, `tool-fail
 다른 span과 똑같이 span status와 exception event로만 정합니다. `tool_name`이 없거나 비어 있거나
 문자열로 오지 않은 도구 step은 이름이 없고 `unknown_fields`에 `name`이 들어갑니다. 그런 step은 다른
 step과 "같은 도구"가 될 수 없고, `summarize`는 그런 실패를 `unknown name`으로 묶으며, `check`는 그
-실패를 세지 못합니다(artifact를 자기 자신과 비교해도 count 규칙이 `INSUFFICIENT_EVIDENCE`입니다).
+실패를 총수에는 넣지만 어느 도구의 것인지 가리지 못합니다. 실패가 없는 실행과 비교하면
+`failures-not-increased`가 FAIL이고(모두 알려진 baseline보다 실패가 많을 때도 같습니다), 실패 수가
+같은 실행이나 자기 자신과 비교하면 `INSUFFICIENT_EVIDENCE`입니다.
 preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
 
 측정한 export의 모양과 거기서 따라 나오는 것:
@@ -440,9 +442,9 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
   필요한데 이 export에는 없고, 반복 heuristic은 한 도구의 호출이 서로 중첩된 경우에 맞을 수 있습니다.
 - **span link가 다른 trace를 가리킵니다.** 요청 span마다 다른 trace의 span을 가리키는 link가
   있습니다. tracegraph는 그런 link에 원인을 기록하지 않고 ingest 때 알립니다
-  (`otlp.foreign_trace_link`). 같은 trace의 span을 가리키는 link는 다른 span에서와 같이 원인입니다.
+  (`otlp.foreign_trace_link`). 같은 trace 안에 있는 다른 span을 가리키는 link는 다른 span에서와 같이 원인입니다.
 - **턴의 root span이 마지막에 옵니다.** Claude Code는 턴이 끝날 때 `claude_code.interaction` span을
-  내보내는 것으로 관측됐습니다. 그 전에는 그 턴의 나머지 span이 export에 없는 parent를 가리키고, 그런
+  내보내는 것으로 관측됐습니다. 그 전에는 그 바로 아래 span들이 export에 없는 parent를 가리키고, 그런
   span이 있는 trace는 전과 같이 불완전한 export로 거부됩니다.
 - **검토 후보는 fail-closed 그대로입니다.** 실패한 도구 step이 이제 `tool-failure`에 맞으므로, 그런
   실행에서 `export-review-candidates tool-failure`는 더 이상 빈 보고서를 내지 않습니다. trace에
@@ -452,14 +454,15 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
   보고서를 냅니다.
 
 도구 step의 `tool_name`은 `--redact-errors`와 관계없이 받은 그대로 artifact에 저장되고,
-`inspect`·`explain`·`query`·`diff`는 저장된 그대로 출력합니다. MCP 도구라면 서버 이름이 들어
-있습니다(`mcp__<server>__<tool>`). 보고서에는 `safe-v1`의 이름 규칙이 적용됩니다. 영문자·숫자와
+`inspect`·`explain`·`query`·`diff`는 가리지 않고 출력합니다. MCP 도구라면 서버 이름이 들어
+있습니다(`mcp__<server>__<tool>`). 보고서에는 `safe-v1`의 이름 규칙이 적용됩니다. ASCII 영문자·숫자와
 `_.:/#@-`로 된 200자 이하의 이름은 그대로 남고(보통의 MCP 도구 이름이 여기에 해당합니다) 그 밖의
-이름은 별칭으로 바뀝니다. 호출의 나머지 두 span에 있는 `tool_name`은 읽지 않습니다.
+이름은 별칭으로 바뀝니다. 그러니 보고서를 공유하기 전에 도구 이름을 확인합니다. 호출의 나머지 두 span에 있는 `tool_name`은 읽지 않습니다.
 
 이 판독이 생기기 전에 ingest한 artifact와 그 뒤에 ingest한 artifact는 같은 span을 다르게
 기술하므로, 비교하기 전에 양쪽을 다시 ingest합니다. 도구 호출이 실패한 실행의 export 하나를 두
-방식으로 읽어 잰 결과: `check` 규칙은 하나도 FAIL하지 않고, 판정하는 규칙도 적습니다.
+방식으로 읽어 잰 결과: `check` 규칙은 하나도 FAIL하지 않습니다. 열두 규칙 중 새 artifact가
+current일 때 여덟 개, 반대 방향에서 두 개가 PASS입니다.
 `failures-not-increased`, `pattern-not-increased:tool-failure`, `pattern-not-increased:error`,
 `topology-unchanged`는 양방향 모두 `INSUFFICIENT_EVIDENCE`입니다. 나머지 preset 규칙은 새로 ingest한
 artifact가 current일 때 PASS이고, 반대 방향에서는 `timeout`만 빼고 `INSUFFICIENT_EVIDENCE`입니다.

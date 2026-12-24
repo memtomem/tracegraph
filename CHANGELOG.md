@@ -36,7 +36,7 @@ explicitly.
   from another attribute. Only the selected attributes are looked at: a selected
   `gen_ai.usage.*` count or `cost_usd` that was sent but cannot be read is disclosed under the
   existing `otlp.unreadable_token_count` and `otlp.unreadable_total_cost`, and such a cost
-  withholds the run's total. A count must be sent as an OTLP integer and the cost as an OTLP
+  withholds the run's total. These two counts must be sent as OTLP integers and `cost_usd` as an OTLP
   number: numeric text under another value type, a boolean or an integer outside 64 bits is
   unreadable. A tool step whose `tool_name` is missing, blank or not sent as text has no name
   and lists `name` in `unknown_fields`. Edges, status, span links and the
@@ -47,8 +47,8 @@ explicitly.
 
   - **Ingest both sides again before comparing.** An export ingested by this version gives
     another artifact, and another `artifact_digest`, than the same export ingested by 0.10.0.
-    Measured with one side from each, on the export above: no `check` rule fails, and few
-    decide. `failures-not-increased`, `pattern-not-increased:tool-failure`,
+    Measured with one side from each, on the export above: no `check` rule fails; of the
+    twelve, eight pass with the new artifact as the current run and two the other way round. `failures-not-increased`, `pattern-not-increased:tool-failure`,
     `pattern-not-increased:error` and `topology-unchanged` answer `INSUFFICIENT_EVIDENCE` in
     both directions; the other presets' rules pass with the new artifact as the current run
     and, `timeout` aside, are insufficient the other way round; `topology-unchanged:shape`
@@ -60,15 +60,15 @@ explicitly.
     (exit 2, nothing written): with `has no run_id` when the trace carries no
     `syncmill.run_id`; with one, a named tool that is not server-qualified, such as `Bash`,
     with `without a server-qualified tool_key`, and an unnamed one with
-    `an unnamed or non-TOOL endpoint`. A run ID and a `server::tool` name together make that
-    `tool_name` the candidate's `tool_key`. A run without a failed tool call still gives the
+    `an unnamed or non-TOOL endpoint`. With a run ID and a `server::tool` name that meet the
+    candidate schema, that `tool_name` is the candidate's `tool_key`. A run without a failed tool call still gives the
     empty report.
   - **A tool step's name is the `tool_name` attribute, not the span name.** The artifact
     stores it as sent, also under `--redact-errors`, and `inspect`, `explain`, `query` and
-    `diff` print it as stored. For an MCP tool it holds the server name
-    (`mcp__<server>__<tool>`). A `safe-v1` report keeps a name of up to 200 letters, digits and
+    `diff` print it unredacted. For an MCP tool it holds the server name
+    (`mcp__<server>__<tool>`). A `safe-v1` report keeps a name of up to 200 ASCII letters, digits and
     `_.:/#@-` as it is, which covers an ordinary MCP tool name, and replaces any other by an
-    alias. The `ingest-otlp --redact-errors` help, README, SECURITY and `docs/USAGE_KO.md` said
+    alias, so check tool names before sharing one. The `ingest-otlp --redact-errors` help, README, SECURITY and `docs/USAGE_KO.md` said
     names are recorded as given and now say this.
   - **The Collector example keeps none of this.** The allowlist in
     `examples/otel-collector-phoenix-tracegraph.yaml` drops `span.type`, `tool_name`, the token

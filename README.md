@@ -223,7 +223,8 @@ The default `safe-v1` privacy contract governs **analysis reports** (`analyze`,
 names, kind/status/time, tokens, explicit cost, and annotation name/label/score. It drops
 prompts, inputs/outputs, messages, tool arguments/results, retrieved documents, arbitrary
 metadata, raw errors and stacktraces, annotation explanations, session/user/project
-identifiers, and credentials. Missing metrics are reported as `unavailable`, never as zero.
+identifiers, and credentials. Names are kept by their shape, not their content: a secret or an
+e-mail address inside an identifier-shaped step name stays. Missing metrics are reported as `unavailable`, never as zero.
 
 **Artifacts are not reports.** Phoenix ingestion applies the same filtering at the source
 (identifier-shaped span names only, error messages dropped), but the OTLP and LangGraph
@@ -407,8 +408,9 @@ cost read from those alone. So neither reading combines the two conventions, and
 never takes a currency from another attribute. Only the selected attributes are looked at: a
 selected value that was sent but cannot be read is disclosed as for OpenInference
 (`otlp.unreadable_token_count`, `otlp.unreadable_total_cost`), and one that was not selected
-is ignored. A count must be sent as an OTLP integer and the cost as an OTLP number: numeric
-text under another value type, a boolean or an integer outside 64 bits is unreadable.
+is ignored. The two Claude Code counts must be sent as OTLP integers and `cost_usd` as an OTLP
+number: numeric text under another value type, a boolean or an integer outside 64 bits is
+unreadable. OpenInference values are parsed as leniently as on any other span.
 
 These telemetry attributes are what Claude Code 2.1.354 was observed to send. Its guide lists
 `cost_usd` for the request event rather than the span, a failed request carried none of the
@@ -422,9 +424,10 @@ Claude Code records a failed tool call on the execution span and leaves the call
 an `LLM` step with status `error`. Status is read from the span status and exception events
 only, as for every span. A tool step whose `tool_name` is missing, blank or not sent as text
 has no name and lists `name` in `unknown_fields`: it can never be "the same tool" as another
-step, `summarize` groups such failures as `unknown name`, and `check` cannot count them (the
-count rules answer `INSUFFICIENT_EVIDENCE` even for an artifact compared with itself). Presets
-match these steps by kind and name like any others.
+step, and `summarize` groups such failures as `unknown name`. `check` counts such a failure in
+the total but cannot attribute it: against a run without failures `failures-not-increased`
+fails, as it does against any fully known baseline with fewer failures, while against one with
+as many, or against the same artifact, it answers `INSUFFICIENT_EVIDENCE`. Presets match these steps by kind and name like any others.
 
 What the exports measured look like, and what follows from it:
 
@@ -435,11 +438,12 @@ What the exports measured look like, and what follows from it:
   hold, while the repetition heuristics can match calls of one tool nested inside each other.
 - **Their span links point elsewhere.** Each request span links to a span of another trace.
   tracegraph records no cause for such a link and says so at ingest
-  (`otlp.foreign_trace_link`); a link to a span of the same trace is a cause, as for any span.
+  (`otlp.foreign_trace_link`); a link to another span present in the same trace is a cause, as
+  for any span.
 - **A turn's root span arrives last.** Claude Code was observed to export the
-  `claude_code.interaction` span when the turn ends. Until then the turn's other spans name a
-  parent that is not in the export, and a trace holding such a span is refused as a partial
-  export, as before.
+  `claude_code.interaction` span when the turn ends. Until then the spans directly under it name
+  a parent that is not in the export, and a trace with any such span is refused whole as a
+  partial export, as before.
 - **Review candidates stay fail-closed.** A failed tool step now matches `tool-failure`, so
   `export-review-candidates tool-failure` no longer gives the empty report for such a run. It
   exits 2 with `has no run_id` when the trace carries no `syncmill.run_id`. With one, a named
@@ -449,15 +453,17 @@ What the exports measured look like, and what follows from it:
   report.
 
 A tool step's `tool_name` is stored in the artifact as sent, with or without
-`--redact-errors`, and `inspect`, `explain`, `query` and `diff` print it as stored. For an
+`--redact-errors`, and `inspect`, `explain`, `query` and `diff` print it unredacted. For an
 MCP tool it holds the server name (`mcp__<server>__<tool>`). Reports apply the `safe-v1` rule
-for names to it: a name of up to 200 letters, digits and `_.:/#@-`, which an ordinary MCP
-tool name is, stays as it is, and any other is replaced by an alias. The `tool_name` on the
+for names to it: a name of up to 200 ASCII letters, digits and `_.:/#@-`, which an ordinary MCP
+tool name is, stays as it is, and any other is replaced by an alias. So a report can carry a
+private server name: check tool names before sharing one. The `tool_name` on the
 other two spans of a call is not read.
 
 An artifact ingested before this reading existed and one ingested after it describe the same
 spans differently, so ingest both sides again before comparing them. Measured on one export
-of a run with a failed tool call, read both ways: no `check` rule fails, and few decide.
+of a run with a failed tool call, read both ways: no `check` rule fails; of the twelve,
+eight pass with the newly ingested artifact as the current run and two the other way round.
 `failures-not-increased`, `pattern-not-increased:tool-failure`, `pattern-not-increased:error`
 and `topology-unchanged` answer `INSUFFICIENT_EVIDENCE` in both directions. The other presets'
 rules pass with the newly ingested artifact as the current run and, `timeout` aside, are

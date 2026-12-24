@@ -195,64 +195,47 @@ def _attributes(span: dict) -> dict[str, Any]:
     return out
 
 
-def _wire_value(span: dict, key: str) -> Any:
-    """The attribute's value as it was sent, before :func:`_attr_value` unwraps it: an
-    ``AnyValue`` object in an OTLP export, a plain value in a mapping. ``None`` when the span
-    does not send it. The last attribute of that key decides, as in :func:`_attributes`.
-    """
-    raw = span.get("attributes")
-    if isinstance(raw, dict):
-        return raw.get(key)
-    value = None
-    for attribute in raw or []:
-        if attribute.get("key") == key:
-            value = attribute.get("value")
-    return value
-
-
-def _text_attr(span: dict, key: str) -> str | None:
-    """The attribute's value when it was sent as text, else ``None``.
-
-    ``_attr_value`` hands a number or boolean it cannot read back as whatever the value holds,
-    which can be a string. A value that names what a span or a tool is must have been sent as
-    one.
-    """
-    value = _wire_value(span, key)
-    if isinstance(value, dict):
-        value = _first(value, "stringValue", "string_value")
-    return value if isinstance(value, str) else None
-
-
-#: Handed on for a numeric attribute that was sent as something other than a number. No reader
-#: accepts it, so the value is disclosed as unreadable. Fixed text, never the producer's value.
-_NOT_A_NUMBER = "not a number"
-_INT64 = range(-(2**63), 2**63)
+#: What :func:`_sent_as` returns for a value sent in another form. No reader accepts it, so a
+#: numeric attribute is disclosed as unreadable.
+_UNREADABLE_VALUE = object()
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 _INT64_TEXT = re.compile(r"-?[0-9]{1,19}", re.ASCII)
+_VALUE_TYPES = {
+    "stringValue": str, "string_value": str,
+    "intValue": int, "int_value": int,
+    "doubleValue": float, "double_value": float,
+}
 
 
-def _wire_number(span: dict, key: str, *, whole: bool) -> Any:
-    """A numeric attribute as it was sent: the number, ``None`` when the span does not send
-    it, or ``_NOT_A_NUMBER`` when it was sent as anything else.
+def _sent_as(span: dict, key: str, *types: type) -> Any:
+    """The attribute's value when it was sent as one of ``types`` (``str``, ``int``, ``float``),
+    ``None`` when it was not sent, else ``_UNREADABLE_VALUE``.
 
-    Numeric text under another value type, a boolean, or an integer outside the 64 bits an
-    OTLP integer has is not a number here, whatever :func:`_attr_value` would make of it. A
-    ``whole`` number must be an OTLP integer; otherwise a double is accepted too.
+    Stricter than :func:`_attr_value`, which hands back whatever a value holds. In an OTLP
+    attribute list a value carries exactly one type tag and content of that type; in a plain
+    mapping the value is its own type. The last attribute of a key decides, as in
+    :func:`_attributes`.
     """
-    value = _wire_value(span, key)
+    raw = span.get("attributes") or []
+    if isinstance(raw, dict):
+        value = raw.get(key)
+        sent: type | None = type(value)
+    else:
+        value = next((a.get("value") for a in reversed(raw) if a.get("key") == key), None)
+        sent = None
     if value is None:
         return None
-    if isinstance(value, dict):
-        sent = value
-        value = _first(sent, "intValue", "int_value")
-        if isinstance(value, str) and _INT64_TEXT.fullmatch(value):
+    if sent is None and isinstance(value, dict) and len(value) == 1:
+        ((tag, value),) = value.items()
+        sent = _VALUE_TYPES.get(tag)
+        if sent is int and isinstance(value, str) and _INT64_TEXT.fullmatch(value):
             value = int(value)  # protobuf-JSON writes an int64 as decimal text
-        if value is None and not whole:
-            value = _first(sent, "doubleValue", "double_value")
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return _NOT_A_NUMBER
-    if isinstance(value, int):
-        return value if value in _INT64 else _NOT_A_NUMBER
-    return _NOT_A_NUMBER if whole else value
+    whole_double = sent is float and type(value) is int  # JSON may write 1.0 as 1
+    if sent not in types or not (type(value) is sent or whole_double):
+        return _UNREADABLE_VALUE
+    if sent is int and not _INT64_MIN <= value <= _INT64_MAX:
+        return _UNREADABLE_VALUE
+    return value
 
 
 def _iter_spans(document: dict) -> Iterator[dict]:
@@ -427,6 +410,13 @@ _OPENINFERENCE_TELEMETRY = _Telemetry(_TOKEN_ATTRS, _COST_ATTRS, (_CURRENCY_ATTR
 #: event rather than the span.
 _CLAUDE_CODE_TOKEN_ATTRS = (("gen_ai.usage.input_tokens",), ("gen_ai.usage.output_tokens",), ())
 _CLAUDE_CODE_COST_ATTRS = ((), (), ("cost_usd",))
+#: The form each of them must be sent in; in any other,
+#: a number written under ``stringValue`` included, it is unreadable.
+_CLAUDE_CODE_NUMBERS: dict[str, tuple[type, ...]] = {
+    "gen_ai.usage.input_tokens": (int,),
+    "gen_ai.usage.output_tokens": (int,),
+    "cost_usd": (int, float),
+}
 
 
 def _claude_code_span(span: dict, attrs: dict[str, Any]) -> str | None:
@@ -441,23 +431,9 @@ def _claude_code_span(span: dict, attrs: dict[str, Any]) -> str | None:
     name = span.get("name")
     if not isinstance(name, str) or name not in _CLAUDE_CODE_KINDS or _SPAN_KIND_ATTR in attrs:
         return None
-    if _text_attr(span, _SPAN_TYPE_ATTR) != name.removeprefix(_CLAUDE_CODE_PREFIX):
+    if _sent_as(span, _SPAN_TYPE_ATTR, str) != name.removeprefix(_CLAUDE_CODE_PREFIX):
         return None
     return name
-
-
-def _claude_code_request_attrs(span: dict, attrs: dict[str, Any]) -> dict[str, Any]:
-    """``attrs`` with a request's Claude Code token counts and cost as the numbers they were
-    sent as. Claude Code sends the counts as integers and the cost as a number, so a value in
-    any other form is unreadable rather than a number to parse out of text."""
-    typed = dict(attrs)
-    for names in _CLAUDE_CODE_TOKEN_ATTRS:
-        for name in names:
-            typed[name] = _wire_number(span, name, whole=True)
-    for names in _CLAUDE_CODE_COST_ATTRS:
-        for name in names:
-            typed[name] = _wire_number(span, name, whole=False)
-    return typed
 
 
 def _telemetry(claude_code: str | None, attrs: dict[str, Any]) -> _Telemetry:
@@ -483,6 +459,18 @@ def _telemetry(claude_code: str | None, attrs: dict[str, Any]) -> _Telemetry:
         implied_currency=None if costs_sent else "USD",
         sum_tokens=not tokens_sent,
     )
+
+
+def _typed_attrs(span: dict, attrs: dict[str, Any], telemetry: _Telemetry) -> dict[str, Any]:
+    """``attrs`` with the Claude Code numbers ``telemetry`` selected read in the form they were
+    sent in. Without a selected one, ``attrs`` itself."""
+    selected = {
+        name: _sent_as(span, name, *_CLAUDE_CODE_NUMBERS[name])
+        for names in (*telemetry.tokens, *telemetry.costs)
+        for name in names
+        if name in _CLAUDE_CODE_NUMBERS
+    }
+    return {**attrs, **selected} if selected else attrs
 
 
 def _unreadable_telemetry(attrs: dict[str, Any], telemetry: _Telemetry) -> dict[str, set[str]]:
@@ -699,10 +687,8 @@ class OTLPSpanAdapter:
             if status is StepStatus.UNSET and not self._preserve_unset_status:
                 status = StepStatus.OK
             claude_code = _claude_code_span(span, attrs[sid])
-            span_attrs = attrs[sid]
-            if claude_code == _CLAUDE_CODE_REQUEST:
-                span_attrs = _claude_code_request_attrs(span, span_attrs)
-            telemetry = _telemetry(claude_code, span_attrs)
+            telemetry = _telemetry(claude_code, attrs[sid])
+            span_attrs = _typed_attrs(span, attrs[sid], telemetry)
             if found := _unreadable_telemetry(span_attrs, telemetry):
                 dropped.append(found)
             name = span.get("name")
@@ -714,8 +700,8 @@ class OTLPSpanAdapter:
                 if claude_code == _CLAUDE_CODE_EXECUTION:
                     # A tool step is named after its tool. Without a usable tool name it has
                     # none: under the span name every such step would read as the same tool.
-                    tool = _text_attr(span, _CLAUDE_CODE_TOOL_NAME)
-                    name = tool if tool is not None and tool.strip() else None
+                    tool = _sent_as(span, _CLAUDE_CODE_TOOL_NAME, str)
+                    name = tool if isinstance(tool, str) and tool.strip() else None
             else:
                 declared_kind = str(attrs[sid].get(_SPAN_KIND_ATTR, "")).upper()
                 step_kind = _KIND_MAP.get(declared_kind, StepKind.CHAIN)
