@@ -212,6 +212,16 @@ def loads(text: str, *, strict: bool = False) -> Any:
 TRACE_UNREADABLE = "trace document cannot be read: recursion limit exceeded"
 
 
+def json_lines(text: str) -> list[str]:
+    """The non-blank lines of a JSON Lines text.
+
+    Not ``str.splitlines()``, which also breaks at U+2028, U+2029 and U+0085: JSON allows those
+    unescaped inside a string, so it would cut a valid record in two. A raw CR or LF cannot
+    occur in a JSON string.
+    """
+    return [line for line in re.split(r"[\r\n]", text) if line.strip()]
+
+
 def refuses_deep_nesting(message: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     """Report a ``RecursionError`` raised inside the wrapped entry point as ``ValueError(message)``.
 

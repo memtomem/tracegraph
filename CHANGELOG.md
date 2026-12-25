@@ -31,6 +31,13 @@ explicitly.
   pair as one entry. Phoenix input is listed as before. The JSON report, the failure
   classification and every other command are unchanged. (#217)
 
+### Fixed
+
+- **An OTLP JSON Lines export of several records with U+2028, U+2029 or U+0085 inside a string
+  is read.** `ingest-otlp`, `analyze` and `check` broke lines at those characters, which JSON
+  allows unescaped in a string, and refused the whole file as "not valid JSON". Records are now
+  separated by CR and LF only. (#225)
+
 ## 0.11.0 - 2026-12-25
 
 ### Changed

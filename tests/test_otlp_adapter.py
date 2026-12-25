@@ -9,10 +9,12 @@ import json
 
 import pytest
 from otlp_agent_trace import sample_otlp_document
+from typer.testing import CliRunner
 
 from tracegraph.adapters import OTLPSpanAdapter
 from tracegraph.adapters.otlp_spans import _as_count, _as_decimal, _first_readable
 from tracegraph.analysis import explain
+from tracegraph.cli import app
 from tracegraph.model import EdgeOrigin, EdgeType, StepKind, StepStatus
 from tracegraph.normalize import normalize
 from tracegraph.store import InMemoryStore
@@ -416,3 +418,30 @@ def test_timed_loop_still_resolves_to_the_nearest_preceding_execution():
     raw = OTLPSpanAdapter(_loop_doc(1_000_000_000)).ingest("t")
     causes = {(e.src, e.dst): e.origin for e in raw.causal_edges if e.src == "child"}
     assert causes == {("child", "p1"): EdgeOrigin.GRAPH_PARENT_HEURISTIC}
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\u0085"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_jsonl_records_are_split_at_line_ends_only(tmp_path, char, newline):
+    """JSON allows these characters unescaped in a string; ``str.splitlines()`` breaks there."""
+    def line(tid, name):
+        spans = [{"traceId": tid, "spanId": "1", "name": name}]
+        return json.dumps(
+            {"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}, ensure_ascii=False
+        )
+
+    text = newline.join([line("t1", f"a{char}b"), "", line("t2", "plain"), ""])
+    adapter = OTLPSpanAdapter.from_json(text)
+    assert adapter.discover() == ["t1", "t2"]
+    assert [s.name for s in adapter.ingest("t1").steps] == [f"a{char}b"]
+
+    export, out = tmp_path / "e.jsonl", tmp_path / "t1.json"
+    export.write_bytes(text.encode("utf-8"))
+    for args in (
+        ["ingest-otlp", "-f", str(export), "-t", "t1", "-o", str(out)],
+        ["analyze", str(export), "--trace", "t1"],
+        ["check", str(export), "--trace", "t1", "--baseline", str(export),
+         "--baseline-trace", "t1", "--rule", "failures-not-increased"],
+    ):
+        res = CliRunner().invoke(app, args)
+        assert res.exit_code == 0, (args[0], res.output)
