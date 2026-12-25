@@ -15,9 +15,10 @@ explicitly.
   others are written; `--strict` writes nothing and exits 2 instead. Files of the same name are
   replaced, as with `--out`, so the command can be repeated on an export that is still growing.
   Two traces that would share a file name, or an output that is the input, are refused before
-  anything is written. Repeated warnings are printed once with the number of traces. Each
-  artifact is byte-identical to the one `--trace` writes. Without the option nothing changes
-  except the error for an export of several traces, which now names it.
+  anything is written. Warnings that differ only in their count are printed once, with the
+  summed count and the number of traces. Each artifact is byte-identical to the one `--trace`
+  writes. Without the option nothing changes except the error for an export of several traces,
+  which now names it.
 
 ### Changed
 

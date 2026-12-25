@@ -206,14 +206,49 @@ def test_a_refusal_is_one_literal_line_whatever_the_ids_hold(tmp_path, monkeypat
     assert line.endswith("will not fabricate a root for it")
 
 
-def test_warnings_are_grouped_by_text(tmp_path):
+def test_warnings_that_differ_only_in_count_are_summed(tmp_path):
     export = _write(
         tmp_path / "e", _good("a", links=1), _good("b", links=1), _good("c", links=2)
     )
     res = _run("-f", export, "--out-dir", tmp_path / "runs")
-    rest = "span link(s) name another trace; cross-trace causes are not recorded."
     assert res.stderr.splitlines() == [
-        f"warning: in 2 trace(s): 1 {rest}", f"warning: in 1 trace(s): 2 {rest}",
+        "warning: in 3 trace(s): 4 span link(s) name another trace; cross-trace causes are not "
+        "recorded.",
+    ]
+
+
+def test_a_warning_without_a_count_is_printed_whole(tmp_path, monkeypatch):
+    real = OTLPSpanAdapter.ingest
+
+    def ingest(self, trace_id):
+        raw = real(self, trace_id)
+        raw.ingest_warnings.append("no count here")
+        return raw
+
+    monkeypatch.setattr(OTLPSpanAdapter, "ingest", ingest)
+    res = _run("-f", _write(tmp_path / "e", _good("a"), _good("b")), "--out-dir", tmp_path / "r")
+    assert res.stderr.splitlines() == ["warning: in 2 trace(s): no count here"]
+
+
+def test_warnings_that_name_different_attributes_stay_apart(tmp_path):
+    def unreadable(tid, *names):
+        spans = _good(tid)
+        spans[1]["attributes"] = [
+            {"key": f"llm.token_count.{name}", "value": {"stringValue": "x"}} for name in names
+        ]
+        return spans
+
+    export = _write(
+        tmp_path / "e", unreadable("a", "prompt"), unreadable("b", "completion"),
+        unreadable("c", "prompt"), _rootless("d"),
+    )
+    res = _run("-f", export, "--out-dir", tmp_path / "runs")
+    warned = [line for line in res.stderr.splitlines() if "token count" in line]
+    text = "span(s) carry a token count that cannot be read (llm.token_count.{}); that count is " \
+        "reported as unavailable."
+    assert warned == [
+        f"warning: in 2 trace(s): 2 {text.format('prompt')}",
+        f"warning: in 1 trace(s): 1 {text.format('completion')}",
     ]
 
 
@@ -270,11 +305,14 @@ def test_a_trace_refused_after_the_adapter_does_not_stop_the_others(tmp_path, mo
         return real(value)
 
     monkeypatch.setattr(owner, stage, refuse_b)
-    export = _write(tmp_path / "e", _good("a"), _good("b"), _good("c"))
+    export = _write(tmp_path / "e", _good("a", links=1), _good("b", links=2), _good("c"))
     res = _run("-f", export, "--out-dir", tmp_path / "runs", "--strict")
     assert res.exit_code == 2 and not (tmp_path / "runs").exists()
     res = _run("-f", export, "--out-dir", tmp_path / "runs")
     assert res.exit_code == 0 and '  "b": not representable' in res.stderr, res.output
+    linked = [line for line in res.stderr.splitlines() if "span link(s)" in line]
+    assert len(linked) == 1  # the refused trace adds nothing
+    assert linked[0].startswith("warning: in 1 trace(s): 1 span link(s)")
     assert set(_files(tmp_path / "runs")) == {"a.json", "c.json"}
 
 

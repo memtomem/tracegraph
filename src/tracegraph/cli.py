@@ -1534,7 +1534,9 @@ def _ingest_every_trace(
 
     artifacts: list[tuple[Path, str]] = []
     refused: list[tuple[str, str]] = []
-    warnings: Counter[str] = Counter()
+    # Keyed by the warning without its leading item count, which differs from trace to trace.
+    warned_items: Counter[str] = Counter()
+    warned_traces: Counter[str] = Counter()
     for tid in ids:
         try:
             raw = adapter.ingest(tid)
@@ -1542,11 +1544,18 @@ def _ingest_every_trace(
         except ValueError as exc:  # the id came from the adapter, so a KeyError is a bug
             refused.append((tid, _load_reason(exc)))
             continue
-        warnings.update(raw.ingest_warnings)
+        for warning in raw.ingest_warnings:
+            items, _, rest = warning.partition(" ")
+            if items.isdecimal():
+                warned_items[rest] += int(items)
+            else:
+                rest = warning
+            warned_traces[rest] += 1
         artifacts.append((out_dir / artifact.default_path(tid), text))
 
-    for warning, count in warnings.items():
-        _print_diagnostic(f"warning: in {count} trace(s): {warning}")
+    for rest, count in warned_traces.items():
+        total = f"{warned_items[rest]} " if rest in warned_items else ""
+        _print_diagnostic(f"warning: in {count} trace(s): {total}{rest}")
     if refused:
         _print_diagnostic(f"warning: {len(refused)} of {len(ids)} trace(s) could not be read:")
     for tid, reason in refused:
