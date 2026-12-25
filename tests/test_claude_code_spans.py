@@ -667,8 +667,8 @@ def test_diff_and_baseline_analysis_report_the_two_readings_as_a_change(tmp_path
     ]
 
 
-def test_a_baseline_comparison_reports_request_totals_but_no_deltas(tmp_path):
-    # Tokens and cost sit on the request steps only, so the totals cover part of each trace.
+def test_a_baseline_comparison_reports_request_totals_and_their_deltas(tmp_path):
+    # Tokens and cost sit on the request steps, and every request of both runs carries them.
     current = _artifact(tmp_path, _fixture("ok"), "current")
     baseline = _artifact(tmp_path, _fixture("fail-then-ok"), "baseline")
     report = tmp_path / "report.json"
@@ -676,8 +676,11 @@ def test_a_baseline_comparison_reports_request_totals_but_no_deltas(tmp_path):
     analysis = json.loads(report.read_text(encoding="utf-8"))
     assert (analysis["metrics"]["total_tokens"], analysis["metrics"]["total_cost"]) == TOTALS["ok"][2:]
     deltas = analysis["comparison"]["metric_deltas"]
-    withheld = ("prompt_tokens", "completion_tokens", "total_tokens", "total_cost")
-    assert [deltas[field] for field in withheld] == [None] * 4
+    fields = ("prompt_tokens", "completion_tokens", "total_tokens", "total_cost")
+    assert [deltas[field] for field in fields] == [-29162, -27, -29189, "-0.069540699999999996"]
+    assert any("delta over model-call steps only" in w for w in analysis["warnings"])
+    shown = _cli("analyze", current, "--baseline", baseline).output
+    assert "tokens=-29189 · cost=-0.069540699999999996 USD" in " ".join(shown.split())
 
 
 def test_check_counts_a_failed_tool_it_cannot_name_in_the_total_only(tmp_path):

@@ -41,6 +41,15 @@ explicitly.
   running.** In a sample of 1,521 traces from one machine, 50 of the 57 refused for a missing
   parent were turns that had ended, missing one tool span; running the command again later
   does not read them. `--allow-missing-parents` does.
+- **`analyze --baseline` gives token and cost deltas for traces whose usage sits on model
+  calls.** A delta needed the value on every step, so a Claude Code turn that called a tool
+  never had one. It is now also given when both traces carry usage on `LLM`, `EMBEDDING` and
+  `RERANKER` steps only and each of those carries the value; a cost still needs the same known
+  currency on both sides and an exact difference. A trace that may hide usage elsewhere keeps
+  the old rule, and the two rules are never mixed in one comparison (#235). In the JSON report
+  the schema is unchanged: `metric_deltas` holds an integer (tokens) or a decimal string (cost)
+  where it held `null`, and one warning naming the fields and the number of steps compared
+  replaces their "delta unavailable" warnings.
 - **`analyze` lists a failed Claude Code request once.** Claude Code marks the interaction
   around a failed request failed as well, so one failure was listed as two. The terminal now
   lists the interaction under the request, as "also marked failed", when it is the only

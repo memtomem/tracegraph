@@ -26,13 +26,17 @@ from tracegraph._atomic_write import write_text_atomic
 from tracegraph.analysis.ahu import diff as tree_diff
 from tracegraph.analysis.patterns import PRESETS, build_index, find_matches
 from tracegraph.model import (
+    CAPTURE_GAP_CODES,
     EXPLICIT_ORIGINS,
     MAX_COST_CHARS,
     CausalFidelity,
     HEURISTIC_EDGE_GAP_CODES,
     EdgeType,
     NormalizedTrace,
+    STEP_OMITTING_GAP_CODES,
     Step,
+    StepEvidence,
+    StepKind,
     StepSource,
     StepStatus,
     _validated_copy,
@@ -41,6 +45,18 @@ from tracegraph.model import (
 from tracegraph.normalize import ancestor_ids, incoming_edges_by_step, validate_structure
 
 REPORT_SCHEMA_VERSION = 2
+#: The step kinds whose own work is a model call, so a token count or a cost belongs on them.
+_MODEL_CALL_KINDS = (StepKind.LLM, StepKind.EMBEDDING, StepKind.RERANKER)
+_SUMMED_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens", "total_cost")
+_USAGE_FIELDS = (*_SUMMED_FIELDS, "prompt_cost", "completion_cost", "cost_currency")
+#: Gaps under which a trace cannot be shown to carry usage on model-call steps only. For the
+#: unreadable values the adapter drops the value and the gap does not say which step sent it.
+#: ``otlp.unreadable_total_cost`` is not here: it leaves a marker on the step itself.
+_HIDES_USAGE = STEP_OMITTING_GAP_CODES | {
+    "otlp.unreadable_token_count",
+    "otlp.unreadable_component_cost",
+    "otlp.unreadable_cost_currency",
+}
 #: Fidelity disclosures shared by analysis reports and incident memos, so the two never drift.
 INCIDENT_FIDELITY_WARNING = (
     "Failure candidates are investigation leads. Containment/unknown edges do not "
@@ -397,10 +413,11 @@ def _metrics_with_notes(nt: NormalizedTrace) -> tuple[MetricSummary, list[str], 
     total (the same posture the mixed-currency path already takes) instead of silently
     summing the remainder into an understated figure. "Unavailable", never a wrong number.
 
-    The third element names the metrics that cover every step. A total built from a subset
-    of steps is a lower bound, which is honest to publish on its own but cannot be
-    subtracted: the unobserved work has unknown size, so a delta computed from it has
-    unknown magnitude *and* unknown sign. The same rule holds for duration, tokens and cost.
+    The third element names the metrics that cover every step. A total that misses work is a
+    lower bound, which is honest to publish on its own but cannot be subtracted: the
+    unobserved work has unknown size, so a delta computed from it has unknown magnitude *and*
+    unknown sign. For duration, covering every step is the only way to rule that out. Tokens
+    and cost have a second one, :func:`_model_call_coverage`.
     """
     notes: list[str] = []
     duration_complete = False
@@ -562,6 +579,38 @@ def _metrics_with_notes(nt: NormalizedTrace) -> tuple[MetricSummary, list[str], 
     ), notes, frozenset(complete)
 
 
+def _model_call_coverage(nt: NormalizedTrace) -> tuple[frozenset[str], int]:
+    """The summed fields every model-call step carries, and the number of those steps.
+
+    Empty unless the artifact shows that usage sits on model-call steps only. A step of another
+    kind that carries any usage means the producer reports it there too, so one without it is
+    unobserved work; an unread kind, a missing step or a dropped value may hide such a step, and
+    an artifact without a capture record cannot say whether any of these happened.
+    """
+    nothing: tuple[frozenset[str], int] = frozenset(), 0
+    if nt.trace.capture is None:
+        return nothing
+    codes = {gap.code for gap in nt.trace.capture.gaps}
+    if codes & _HIDES_USAGE or codes - CAPTURE_GAP_CODES:
+        return nothing
+    model_calls: list[StepEvidence] = []
+    for step in nt.steps:
+        if step.kind is StepKind.UNKNOWN or "kind" in step.unknown_fields:
+            return nothing
+        evidence = step.evidence or StepEvidence()
+        if step.kind in _MODEL_CALL_KINDS:
+            model_calls.append(evidence)
+        elif any(getattr(evidence, field) is not None for field in _USAGE_FIELDS):
+            return nothing
+    if not model_calls:
+        return nothing
+    return frozenset(
+        field
+        for field in _SUMMED_FIELDS
+        if all(getattr(evidence, field) is not None for evidence in model_calls)
+    ), len(model_calls)
+
+
 def _logical_keys(nt: NormalizedTrace, table: dict | None = None) -> dict[int, Step]:
     steps = nt.steps_by_id()
     parent = {edge.src: edge.dst for edge in nt.edges_of(EdgeType.TREE_PARENT)}
@@ -661,10 +710,16 @@ def _comparison(
         notes = []
     notes.extend(f"baseline: {note}" for note in baseline_notes)
     # A delta between two lower bounds is not a lower bound on the delta. If either side
-    # missed a step, the unobserved work could be larger than the difference, so the number
-    # would be wrong in magnitude and possibly in sign. Withhold it and say why; disclosing
-    # the inputs' incompleteness does not license publishing a confident subtraction of them.
-    comparable = current_complete & baseline_complete
+    # missed work, it could be larger than the difference, so the number would be wrong in
+    # magnitude and possibly in sign. Withhold it and say why; disclosing the inputs'
+    # incompleteness does not license publishing a confident subtraction of them.
+    #
+    # Both sides must be complete by the same rule. A total over every step may include an
+    # agent or chain step's aggregate of its children; a total over model-call steps cannot.
+    every_step = current_complete & baseline_complete
+    current_calls, current_count = _model_call_coverage(current)
+    baseline_calls, baseline_count = _model_call_coverage(baseline)
+    comparable = every_step | (current_calls & baseline_calls)
 
     def covered(field: str) -> bool:
         if field in comparable:
@@ -702,6 +757,18 @@ def _comparison(
         for field in ("wall_duration_ms", "prompt_tokens", "completion_tokens", "total_tokens")
     }
     metric_deltas["total_cost"] = cost_delta
+    over_calls = [
+        field
+        for field in _SUMMED_FIELDS
+        if metric_deltas[field] is not None and field not in every_step
+    ]
+    if over_calls:
+        notes.append(
+            f"{', '.join(over_calls)} delta over model-call steps only "
+            f"({', '.join(kind.value for kind in _MODEL_CALL_KINDS)}; {current_count} current, "
+            f"{baseline_count} baseline): the difference of the summed values recorded "
+            "on those steps. Usage that one step repeats from another is counted twice."
+        )
     return ComparisonSummary(
         baseline_digest=_digest(baseline),
         topology_identical=structural.identical,
