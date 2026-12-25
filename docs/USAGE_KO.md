@@ -433,8 +433,17 @@ Claude Code의 두 토큰 수는 OTLP 정수로, `cost_usd`는 OTLP 숫자로 �
 
 이 텔레메트리 속성은 Claude Code 2.1.354가 보내는 것을 관측한 것입니다. 공식 문서는 `cost_usd`를
 span이 아니라 요청 event의 속성으로 적고 있고, 실패한 요청에는 셋 다 없었으며, 측정한 요청에서 input
-수는 캐시 토큰을 포함했습니다. 텔레메트리가 일부 step에만 있는 다른 trace와 마찬가지로
-`analyze --baseline`은 합계는 보여 주지만 그 차이(delta)는 내지 않습니다.
+수는 캐시 토큰을 포함했습니다.
+
+`analyze --baseline`은 두 경우에 토큰·비용 차이(delta)를 냅니다. 두 trace의 모든 step에 값이 있을 때, 또는
+두 trace 모두 사용량이 모델 호출 step(`LLM`, `EMBEDDING`, `RERANKER`)에만 있고 그 step마다 값이 있을
+때입니다. Claude Code trace는 두 번째 경우이므로, 값을 보내지 않은 실패 요청이 있으면 차이를 내지
+않습니다. 다른 종류의 step에 토큰 수·비용·통화 중 하나라도 있으면 토큰과 비용 모두에 두 번째 경우를 적용하지
+않습니다. 다른 곳의 사용량이 가려졌을 수 있을 때도 같습니다. 종류를 읽지 못했거나 `UNKNOWN`인 step, 빠졌을 수
+있는 step, 버려진 토큰 수·세부 비용·통화가 있거나 아티팩트에 capture 기록이 없는 경우입니다. 두 번째 경우로만
+나온 차이에는 양쪽에서 비교한 step 수를 알리는 경고가 붙습니다. 이 값은 기록된 값의 차이입니다. 한 step이 다른
+step의 사용량을 되풀이해 보고하면 그 사용량은 두 번 세고, 자기 step이 없는 모델 호출은 보이지 않습니다. 두 경우
+모두 비용 차이는 양쪽 통화가 알려져 있고 같으며 차이를 정확히 계산할 수 있어야 나옵니다.
 
 Claude Code는 실패한 도구 호출을 execution span에 기록하고 바깥 호출 span(`claude_code.tool`)은
 unset으로 둡니다. 그래서 execution span이 `TOOL` step이고, `tool-failure`·`summarize`·`check`는
