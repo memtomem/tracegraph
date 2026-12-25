@@ -303,6 +303,20 @@ CAPTURE_GAP_CODES = frozenset(
 #: start order, or by falling back to the span parent. ``check``, ``summarize``, ``analyze`` and the
 #: incident memo read this set.
 HEURISTIC_EDGE_GAP_CODES = frozenset({"otlp.graph_parent_by_timing", "otlp.graph_parent_fallback"})
+#: The gaps that say a step may be missing from the artifact: a failed or paused task whose write
+#: could not be read, a task the supplied graph would schedule but that could not be listed, or a
+#: span a link names that the export lacks. A link that names no trace is classed here too: it may
+#: name such a missing span. ``check`` and the token and cost deltas of ``analyze`` read this set.
+STEP_OMITTING_GAP_CODES = frozenset(
+    {
+        "langgraph.malformed_pending_writes",
+        "langgraph.undecided_interrupt",
+        "langgraph.unapplied_command_goto",
+        "langgraph.unknown_send_target",
+        "otlp.unresolved_span_link",
+        "otlp.unscoped_span_link",
+    }
+)
 
 
 class CaptureGap(BaseModel):
