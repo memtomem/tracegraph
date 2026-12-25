@@ -260,11 +260,15 @@ def _span_array(container: dict, *keys: str) -> list:
     """Fetch a spans-shaped array field, treating only missing/None as empty.
 
     Any other non-array value (including falsey ones like ``{}`` or ``0``) is malformed
-    input and raises — an ``or []`` would silently swallow it as "no spans".
+    input and raises — an ``or []`` would silently swallow it as "no spans". So does a container
+    with a value under more than one spelling, since reading one would drop the other's spans.
     """
-    value = _first(container, *keys, default=None)
-    if value is None:
+    sent = [key for key in keys if container.get(key) is not None]
+    if not sent:
         return []
+    if len(sent) > 1:
+        raise ValueError(f"an OTLP object has both {' and '.join(sent)}; only one may hold spans")
+    value = container[sent[0]]
     if not isinstance(value, list):
         raise ValueError(f"OTLP {keys[0]} must be an array")
     return value

@@ -37,6 +37,12 @@ explicitly.
   is read.** `ingest-otlp`, `analyze` and `check` broke lines at those characters, which JSON
   allows unescaped in a string, and refused the whole file as "not valid JSON". Records are now
   separated by CR and LF only. (#225)
+- **An OTLP object with both spellings of a container is refused.** When one object held both
+  `resourceSpans` and `resource_spans`, or both `scopeSpans` and `scope_spans`, only the first
+  was read and the spans under the other disappeared without a message. `ingest-otlp`,
+  `analyze` and `check` now exit 2 and name both. An empty array counts as a value, `null` does
+  not. Either spelling alone is read as before, and so are separate objects that differ in
+  spelling. (#222)
 
 ## 0.11.0 - 2026-12-25
 
