@@ -59,7 +59,7 @@
 | lock 환경의 같은 테스트 | 6개 건너뜀(NumPy 없음, 4.3.1은 code 8을 모름). lock은 ormsgpack 1.12.2라 1.13은 주간 upstream drift에서만 돈다. drift는 ormsgpack을 직접 지정하지 않고 다른 패키지를 올리면서 함께 올라가며, 버전 출력에도 넣지 않는다 |
 | 0.11.0 변경 기록 | 0.10.0과 0.11.0 빌드를 나란히 설치해 비교했다. claims review 1라운드의 지적 7건을 재현하거나 확인해 반영했다 |
 | 0.11.0 배포 | 리허설 run [51652319823](https://github.com/memtomem/tracegraph/actions/runs/51652319823), 배포 run [51653611355](https://github.com/memtomem/tracegraph/actions/runs/51653611355), 둘 다 success. wheel `e73edde62d80395581ffea59503aaafe7e36b2c939d01578b4cff937b78e81cd`, sdist `2c8eecfef8d888457ac3c05f062784004f2bb7bf28d4ce24c081c63ff3836561`가 리허설 build·TestPyPI·배포 build·PyPI에서 같다. 두 인덱스 모두 두 파일의 provenance가 200이다. PyPI에서 새로 설치한 core·cypher 환경(Python 3.12)에서 `verify_wheel.py` PASS |
-| 0.11.0 뒤 PR의 전체 스위트(macOS, 각 PR 본문) | #220 3655 passed(3.12), #226 3682(3.12·3.14 각각, `perf` 14개 별도), #227 3691(3.12·3.14 각각, `perf` 14개 별도), #228 3698, #232 3724, #233 3759(뒤 셋은 3.12, `perf` 포함), #236 3795(Python 버전과 `perf` 포함 여부는 본문 미기재). 모두 19 skipped. #228·#232는 그 뒤 바뀐 테스트 파일 하나만 다시 돌렸다 |
+| 0.11.0 뒤 PR의 전체 스위트(macOS, 각 PR 본문) | #220 3655 passed(3.12), #226 3682(3.12·3.14 각각, `perf` 14개 별도), #227 3691(3.12·3.14 각각, `perf` 14개 별도), #228 3698, #232 3724, #233 3759(뒤 셋은 3.12, `perf` 포함), #236 3795(OS·Python 버전과 `perf` 포함 여부는 본문 미기재). 모두 19 skipped. #228·#232는 그 뒤 바뀐 테스트 파일 하나만 다시 돌렸다 |
 | 0.11.0 뒤 PR의 CI | #220·#221·#226·#227·#228·#232·#233·#236 모두 PR check 19개 pass, merge 커밋의 `tests` push run success |
 | `--out-dir` 실측(#226 본문) | capture 두 개에서 885개 중 856개, 408개 중 392개 trace를 썼고, 모든 파일이 단일 trace 직렬화와 같았다. 마지막 커밋(오류 문구·문서·테스트) 전의 측정이다. #233 전후에도 856개 artifact가 같았다 |
 
