@@ -1,6 +1,6 @@
 # Tracegraph handoff
 
-## 현재 전달 상태 — 2026-12-25, `a1a13cf`(v0.11.0) 기준 (Asia/Seoul)
+## 현재 전달 상태 — 2026-12-25, `a1a13cf`(v0.11.0) 기준, 0.11.0 뒤 변경과 열린 이슈는 `29a9d43`(#233)까지 갱신 (Asia/Seoul)
 
 0.10.0(`263f980`) 뒤에 제품 PR 4건(#208·#210·#212·#214), 테스트 PR 1건(#218), 문서·lock PR 5건(#201·#202·#206·#209·#211),
 보안 권고 수정 1건이 착지했다. 0.11.0 준비 PR(#219, `a1a13cf`)로 배포했다. 이 절은 준비 PR이 쓴 내용에 배포 기록을 덧붙였다.
@@ -25,6 +25,22 @@
 | 권고문 fork PR #1 | `40e5195` | GHSA-p537-6gx2-cw8p: msgpack 상한을 2048/256에서 1024/128로 낮춘다. 권고문 화면에서 병합했고, 트리는 리뷰한 `fdb6ffe`와 같다 |
 | #219 | `a1a13cf` | 0.11.0 준비: 버전·lock, `CHANGELOG.md` `## 0.11.0 - 2026-12-25`, 이 절 |
 
+### 0.11.0 뒤 착지한 변경(미배포)
+
+| PR | merge | 내용 |
+| --- | --- | --- |
+| #220 | `fce1bb6` | #217: `analyze` 터미널 출력이 Claude Code 모델 요청 실패 하나를 한 번만 표시한다. JSON report와 실패 분류는 그대로다 |
+| #221 | `d82066d` | 0.11.0 배포 기록(문서만) |
+| #226 | `6bfb136` | #224: `ingest-otlp --out-dir DIR`가 export를 한 번 읽어 trace마다 artifact 하나를 쓴다. 못 읽는 trace는 stderr에 이유를 적고 나머지를 쓴다. `--strict`면 아무것도 쓰지 않고 exit 2 |
+| #227 | `5c84891` | #225: OTLP JSON Lines를 CR·LF에서만 나눈다. 문자열 안의 U+2028·U+2029·U+0085 때문에 파일 전체를 거부하던 문제다(#223은 중복으로 닫음) |
+| #228 | `981f1b3` | `--out-dir`에서 개수만 다른 경고를 합계와 trace 수를 적은 한 줄로 묶는다. 실측 capture에서 34줄이 1줄이 됐다 |
+| #232 | `aba6dbc` | #222: 한 OTLP 객체에 `resourceSpans`와 `resource_spans`(또는 `scopeSpans`와 `scope_spans`)가 함께 있으면 거부한다. 빈 배열도 값으로 치고 `null`은 치지 않는다 |
+| #233 | `29a9d43` | #231: 같은 키를 반복한 JSON 객체를 거부한다. OTLP·Phoenix export와 artifact에 적용한다. checkpoint DB 안의 JSON과 호출자가 이미 decode한 객체는 검사하지 않는다 |
+
+**입력 호환성:** #232·#233 때문에 전에는 읽던 파일이 거부될 수 있다. #233 본문에 따르면 실제 Claude Code capture 문서 9,402개와
+저장소의 JSON 파일 22개에는 반복 키가 없었다. #227 뒤로 `OTLPSpanAdapter.from_json`에 여러 JSONL 레코드를 담은 `bytes`를 넘기면
+`TypeError`다(선언된 타입은 원래 `str`).
+
 ### 이번 구간의 결정(2026-12-24~25)
 
 1. **msgpack 상한 1024/128(소유자 결정).** 기존 상한은 ormsgpack 1.12.2에서 쟀다. 상한에 맞춘 값이 1.13.0에서 약 1.2 MiB, 1.13.1에서
@@ -42,19 +58,24 @@
 | lock 환경의 같은 테스트 | 6개 건너뜀(NumPy 없음, 4.3.1은 code 8을 모름). lock은 ormsgpack 1.12.2라 1.13은 주간 upstream drift에서만 돈다. drift는 ormsgpack을 직접 지정하지 않고 다른 패키지를 올리면서 함께 올라가며, 버전 출력에도 넣지 않는다 |
 | 0.11.0 변경 기록 | 0.10.0과 0.11.0 빌드를 나란히 설치해 비교했다. claims review 1라운드의 지적 7건을 재현하거나 확인해 반영했다 |
 | 0.11.0 배포 | 리허설 run [51652319823](https://github.com/memtomem/tracegraph/actions/runs/51652319823), 배포 run [51653611355](https://github.com/memtomem/tracegraph/actions/runs/51653611355), 둘 다 success. wheel `e73edde62d80395581ffea59503aaafe7e36b2c939d01578b4cff937b78e81cd`, sdist `2c8eecfef8d888457ac3c05f062784004f2bb7bf28d4ce24c081c63ff3836561`가 리허설 build·TestPyPI·배포 build·PyPI에서 같다. 두 인덱스 모두 두 파일의 provenance가 200이다. PyPI에서 새로 설치한 core·cypher 환경(Python 3.12)에서 `verify_wheel.py` PASS |
+| 0.11.0 뒤 PR의 전체 스위트(macOS, 각 PR 본문) | #220 3655 passed(3.12), #226 3682(3.12·3.14 각각, `perf` 14개 별도), #227 3691(3.12·3.14 각각, `perf` 14개 별도), #228 3698, #232 3724, #233 3759(뒤 셋은 3.12, `perf` 포함). 모두 19 skipped. #228·#232는 그 뒤 바뀐 테스트 파일 하나만 다시 돌렸다 |
+| 0.11.0 뒤 PR의 CI | #220·#221·#226·#227·#228·#232·#233 모두 PR check 19개 pass, merge 커밋의 `tests` push run success |
+| `--out-dir` 실측(#226 본문) | capture 두 개에서 885개 중 856개, 408개 중 392개 trace를 썼고, 모든 파일이 단일 trace 직렬화와 같았다. 마지막 커밋(오류 문구·문서·테스트) 전의 측정이다. #233 전후에도 856개 artifact가 같았다 |
 
 ### 남은 결정과 후속 항목
 
-1. **다음 릴리스:** 0.11.0 이후 미배포 제품 변경은 #220(`fce1bb6`) 하나다. #217을 고쳐, `analyze`가 Claude Code 모델 요청 실패
-   하나를 한 번만 표시한다(`CHANGELOG.md`의 `## Unreleased`). 절차는 [릴리스 런북](releasing.md)이고, `pypi` 환경 승인은
-   소유자가 한다.
-2. **열린 이슈 3개(소유자 결정 전).** #205(LangGraph 완료 여부 `check` 규칙), #215(`--backend ladybug`의 lone surrogate traceback),
-   #216(토큰 합이 4300자리를 넘으면 traceback).
-3. **Claude Code 실측(2026-12-24, 한 대, 약 19시간, 완결된 trace 588개).** 실패한 도구 호출 50건에서 `analyze`·`summarize`는 "도구 이름 ×
+1. **다음 릴리스:** 0.11.0 이후 미배포 제품 변경은 #220·#226·#227·#228·#232·#233의 6건이다(`CHANGELOG.md`의 `## Unreleased`).
+   절차는 [릴리스 런북](releasing.md)이고, `pypi` 환경 승인은 소유자가 한다.
+2. **열린 PR 2건과 병합 순서.** #234(#229, `--allow-missing-parents`)와 #236(#235, 모델 호출에만 usage가 있을 때의 token·cost delta).
+   #236 본문에 따르면 #234가 `check.py`에 더하는 `otlp.missing_span_parent`를 #236은 `model.py`의 `STEP_OMITTING_GAP_CODES`로
+   옮긴 집합에 둬야 한다. **나중에 병합하는 쪽이 이 코드를 옮긴다.** 빠뜨리면 부모가 없는 trace에도 delta가 나올 수 있다.
+3. **그 밖의 열린 이슈 4개.** #205(LangGraph 완료 여부 `check` 규칙), #215(`--backend ladybug`의 lone surrogate traceback),
+   #216(토큰 합이 4300자리를 넘으면 traceback), #230(capture gap이 step을 숨길 수 있을 때 `query`·`diff`가 알리지 않음).
+4. **Claude Code 실측(2026-12-24, 한 대, 약 19시간, 완결된 trace 588개).** 실패한 도구 호출 50건에서 `analyze`·`summarize`는 "도구 이름 ×
    실패 수" 표보다 더 알려 준 것이 없었다. 명령 종류와 이후 성공 여부를 더하는 후보는 기각했다.
    2026-12-25에 완결된 trace 1,070개로 재니 같은 명령(첫 단어 기준)이 나중에 성공한 비율이 실패한 호출 92건 뒤 51.1%, 성공한 Bash
    호출 6,097건 뒤 51.4%로 같았고, 실패가 가장 많은 `cd`의 실패율(1.4%)도 전체(1.5%)와 비슷했다.
-4. **`orjson` Dependabot 경고 3건(2026-12-25, critical·high·medium).** 수정 버전이 아직 없다. tracegraph 코드는 쓰지 않고, 0.11.0을 새로
+5. **`orjson` Dependabot 경고 3건(2026-12-25, critical·high·medium).** 수정 버전이 아직 없다. tracegraph 코드는 쓰지 않고, 0.11.0을 새로
    설치한 환경에도 없다. lock에는 `langgraph-sdk`와 `langsmith`를 거쳐 3.11.9가 들어 있다. 수정판이 나오면 #202처럼 lock만 갱신한다.
 
 ---
