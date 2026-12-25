@@ -139,7 +139,9 @@ One day of heavy use on one machine (885 prompts) made a file of 12 MB, and `ing
 `TRACES`. Do not rename the file and start again in the same directory: with Docker Desktop the
 Collector was observed to go on writing into the renamed file.
 
-The Collector does not come back by itself after a reboot. While it is down, spans are lost.
+The Collector does not come back by itself after a reboot. While it is down, spans are lost, and
+another program that opens the port receives them unfiltered. If you no longer want to collect, follow
+[Stop](#6-stop).
 
 ## 5. What is on your disk
 

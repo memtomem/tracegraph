@@ -28,9 +28,14 @@ _KEEP = re.compile(r'keep_keys\((resource\.attributes|attributes), \[((?:\s*"[^"
 
 def _kept() -> dict[tuple[str, str], set[str]]:
     """What each statement keeps, by context and target. Any other kind of statement fails."""
-    (transform,) = CONFIG["processors"].values()
+    ((name, transform),) = CONFIG["processors"].items()
+    assert name.split("/")[0] == "transform"
+    # A condition, or an error mode that carries on, would let a span through unfiltered.
+    assert transform.keys() == {"error_mode", "trace_statements"}
+    assert transform["error_mode"] == "propagate"
     kept = {}
     for block in transform["trace_statements"]:
+        assert block.keys() == {"context", "statements"}
         for statement in block["statements"]:
             match = _KEEP.fullmatch(statement.strip())
             assert match, f"this test cannot apply {statement!r}"
@@ -40,8 +45,9 @@ def _kept() -> dict[tuple[str, str], set[str]]:
     return kept
 
 
-def _filtered(doc: dict) -> dict:
-    kept = _kept()
+def _filtered(doc: dict, without: str | None = None) -> dict:
+    """``doc`` as the configuration writes it; ``without`` is one more key to drop."""
+    kept = {target: keys - {without} for target, keys in _kept().items()}
     assert kept.keys() == {("span", "resource.attributes"), ("span", "attributes"), ("spanevent", "attributes")}
 
     def reduce(holder: dict, keys: set[str]) -> None:
@@ -82,8 +88,9 @@ def test_the_filter_changes_no_artifact(path):
     assert artifact.dumps(normalize(_ingest(_filtered(doc)))) == artifact.dumps(normalize(_ingest(doc)))
 
 
-def test_a_failure_recorded_only_by_an_exception_event_survives_without_its_message():
-    text = {"stringValue": "private text"}
+def _failure_event(text: str) -> dict:
+    """A span whose only record of failing is an exception event."""
+    value = {"stringValue": text}
     span = {
         "traceId": "t",
         "spanId": "s",
@@ -94,19 +101,35 @@ def test_a_failure_recorded_only_by_an_exception_event_survives_without_its_mess
         "attributes": [
             {"key": "span.type", "value": {"stringValue": "tool.execution"}},
             {"key": "tool_name", "value": {"stringValue": "Bash"}},
-            {"key": "user.email", "value": text},
+            {"key": "user.email", "value": value},
         ],
         "events": [
             {
                 "name": "exception",
                 "attributes": [
                     {"key": "exception.type", "value": {"stringValue": "SomeError"}},
-                    {"key": "exception.message", "value": text},
+                    {"key": "exception.message", "value": value},
                 ],
             }
         ],
     }
-    doc = _filtered({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]})
+    return {"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}
+
+
+def test_a_failure_recorded_only_by_an_exception_event_survives_without_its_message():
+    doc = _filtered(_failure_event("private text"))
     assert "private text" not in json.dumps(doc)
     (step,) = _ingest(doc).steps
     assert (step.name, step.status, step.error_msg) == ("Bash", StepStatus.ERROR, "SomeError")
+
+
+def test_the_filter_keeps_nothing_an_artifact_does_not_need():
+    docs = [json.loads(path.read_text(encoding="utf-8")) for path in FIXTURES.glob("*.otlp.jsonl")]
+    docs.append(_failure_event("private text"))
+
+    def artifacts(without: str | None = None) -> list[str]:
+        return [artifact.dumps(normalize(_ingest(_filtered(doc, without)))) for doc in docs]
+
+    needed = artifacts()
+    unused = [key for keys in _kept().values() for key in keys if artifacts(key) == needed]
+    assert unused == []
