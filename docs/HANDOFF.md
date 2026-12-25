@@ -29,9 +29,9 @@
 
 | PR | merge | 내용 |
 | --- | --- | --- |
-| #220 | `fce1bb6` | #217: `analyze` 터미널 출력이 Claude Code 모델 요청 실패 하나를 한 번만 표시한다. JSON report와 실패 분류는 그대로다 |
+| #220 | `fce1bb6` | #217: `analyze` 터미널 출력이 Claude Code 모델 요청 실패와, 그 때문에 함께 실패로 표시된 interaction을 한 항목으로 묶는다. interaction 바로 안의 실패한 요청이 하나뿐이고 포함 관계 말고 기록된 원인이 없으며 interaction에 자체 오류 메시지가 없을 때만이다. JSON report와 실패 분류는 그대로다 |
 | #221 | `d82066d` | 0.11.0 배포 기록(문서만) |
-| #226 | `6bfb136` | #224: `ingest-otlp --out-dir DIR`가 export를 한 번 읽어 trace마다 artifact 하나를 쓴다. 못 읽는 trace는 stderr에 이유를 적고 나머지를 쓴다. `--strict`면 아무것도 쓰지 않고 exit 2 |
+| #226 | `6bfb136` | #224: `ingest-otlp --out-dir DIR`가 export를 한 번 읽어 trace마다 artifact 하나를 쓴다. 못 읽는 trace는 stderr에 이유를 적고 나머지를 쓴다. `--strict`에서는 못 읽는 trace가 하나라도 있으면 아무것도 쓰지 않고 exit 2 |
 | #227 | `5c84891` | #225: OTLP JSON Lines를 CR·LF에서만 나눈다. 문자열 안의 U+2028·U+2029·U+0085 때문에 파일 전체를 거부하던 문제다(#223은 중복으로 닫음) |
 | #228 | `981f1b3` | `--out-dir`에서 개수만 다른 경고를 합계와 trace 수를 적은 한 줄로 묶는다. 실측 capture에서 34줄이 1줄이 됐다 |
 | #232 | `aba6dbc` | #222: 한 OTLP 객체에 `resourceSpans`와 `resource_spans`(또는 `scopeSpans`와 `scope_spans`)가 함께 있으면 거부한다. 빈 배열도 값으로 치고 `null`은 치지 않는다 |
@@ -68,7 +68,8 @@
    절차는 [릴리스 런북](releasing.md)이고, `pypi` 환경 승인은 소유자가 한다.
 2. **열린 PR 2건과 병합 순서.** #234(#229, `--allow-missing-parents`)와 #236(#235, 모델 호출에만 usage가 있을 때의 token·cost delta).
    #236 본문에 따르면 #234가 `check.py`에 더하는 `otlp.missing_span_parent`를 #236은 `model.py`의 `STEP_OMITTING_GAP_CODES`로
-   옮긴 집합에 둬야 한다. **나중에 병합하는 쪽이 이 코드를 옮긴다.** 빠뜨리면 부모가 없는 trace에도 delta가 나올 수 있다.
+   옮긴 집합에 둬야 한다. **나중에 병합하는 쪽이 이 코드를 옮긴다.** 빠뜨리면
+   `check`가 빠진 step을 고려하지 않고 `PASS`를 낼 수 있다. `analyze --baseline`은 #234의 별도 검사가 비교 자체를 거부한다.
 3. **그 밖의 열린 이슈 4개.** #205(LangGraph 완료 여부 `check` 규칙), #215(`--backend ladybug`의 lone surrogate traceback),
    #216(토큰 합이 4300자리를 넘으면 traceback), #230(capture gap이 step을 숨길 수 있을 때 `query`·`diff`가 알리지 않음).
 4. **Claude Code 실측(2026-12-24, 한 대, 약 19시간, 완결된 trace 588개).** 실패한 도구 호출 50건에서 `analyze`·`summarize`는 "도구 이름 ×
