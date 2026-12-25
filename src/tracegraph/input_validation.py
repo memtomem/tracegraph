@@ -193,16 +193,32 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(f"JSON contains the non-standard constant {name}")
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build an object, refusing a repeated key: ``dict`` would keep only its last value."""
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        seen: set[str] = set()
+        for key, _ in pairs:
+            if key in seen:
+                shown = key if len(key) <= 60 else key[:60] + "..."
+                raise ValueError(f"a JSON object repeats the key {shown!r}")
+            seen.add(key)
+    return out
+
+
 def loads(text: str, *, strict: bool = False) -> Any:
-    """Parse JSON nested at most ``MAX_JSON_DEPTH`` deep (see ``check_text_depth``).
+    """Parse JSON nested at most ``MAX_JSON_DEPTH`` deep (see ``check_text_depth``), refusing an
+    object that repeats a key.
 
     ``strict`` also refuses ``NaN``/``Infinity``, which strict parsers reject.
     """
     check_text_depth(text)
     try:
         if strict:
-            return json.loads(text, parse_constant=_reject_constant)
-        return json.loads(text)
+            return json.loads(
+                text, parse_constant=_reject_constant, object_pairs_hook=_unique_keys
+            )
+        return json.loads(text, object_pairs_hook=_unique_keys)
     except RecursionError as exc:
         raise ValueError("JSON nesting too deep") from exc
 
