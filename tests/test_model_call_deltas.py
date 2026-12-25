@@ -279,6 +279,15 @@ def test_a_trace_without_a_model_call_is_not_covered():
     assert _model_call_coverage(_trace(_span("agent", None, "AGENT"))) == (frozenset(), 0)
 
 
+def test_a_missing_parent_span_may_hide_usage():
+    # ``analyze`` refuses to compare such a trace at all; the coverage rule does not rely on it.
+    call = _span("call", "absent", "LLM", _use(5))
+    doc = {"resourceSpans": [{"scopeSpans": [{"spans": [call]}]}]}
+    nt = normalize(OTLPSpanAdapter(doc, allow_missing_parents=True).ingest(TRACE))
+    assert [gap.code for gap in nt.trace.capture.gaps] == ["otlp.missing_span_parent"]
+    assert _model_call_coverage(nt) == (frozenset(), 0)
+
+
 def test_the_note_names_a_field_the_terminal_line_does_not_show(tmp_path):
     paths = []
     for name, n in (("current", 5), ("baseline", 4)):

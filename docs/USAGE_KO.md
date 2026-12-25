@@ -193,7 +193,10 @@ PASS를, baseline 쪽에 있으면 FAIL을 낼 수 없어 INSUFFICIENT_EVIDENCE�
 고른 쌍은 인과 구조를 읽는 규칙(여러 step preset, topology)에서 판정 불가입니다. 이름이 없는 step은
 이름을 비교하는 곳에서 모두 미지로 다루고, LangGraph checkpoint 이름은 추론값이므로 LangGraph
 실행에서는 label 포함 topology 규칙이 판정 불가이고 `:shape`은 판정합니다. 입력은 파일·stdin 하나씩이며 디렉터리는 받지 않습니다. 입력이 그 실행의 완전한
-기록이라고 가정하므로, 실패한 span이 빠진 export는 정상 실행과 구별되지 않습니다.
+기록이라고 가정하므로, 실패한 span이 빠졌는데 그 span을 가리키는 것이 export에 하나도 없으면 정상 실행과 구별되지
+않습니다. 흔적이 남는 누락은 capture gap으로 기록되고, 그 누락이 바꿀 수 있는 규칙은 판정
+불가(`INSUFFICIENT_EVIDENCE`)가 됩니다. link가 빠진 span을 가리키는 경우, 그리고 `--allow-missing-parents`로 읽은
+trace에서 parent가 빠진 span을 가리키는 경우입니다(옵션이 없으면 그 trace는 exit 2로 거부됩니다).
 `--json-out` 보고서는 `tracegraph.check` v1(`contracts/check-report.schema.json`)이며 두 입력의
 정규화 artifact digest와 규칙 id·버전·인자를 담습니다.
 
@@ -382,8 +385,11 @@ uv run tracegraph ingest-otlp --file otlp_trace.json --out-dir runs/
 
 trace마다 파일 하나를 쓰고, 같은 이름의 파일은 `--out`처럼 교체하며, 지우는 파일은 없습니다. 읽을 수 없는 trace는
 id와 이유를 stderr에 알리고 나머지를 계속합니다. `--strict`를 붙이면 하나라도 읽을 수 없을 때 아무것도 쓰지 않고
-exit 2로 끝납니다. 아직 실행 중인 trace는 root span이 도착하지 않아 대개 읽을 수 없으므로, 나중에 같은 명령을 다시
-실행하세요. 전에 읽혔다가 이번에 읽을 수 없게 된 trace의 이전 artifact는 남고 `query`가 계속 읽으며, 명령이 이를 알려 줍니다.
+exit 2로 끝납니다. export에 없는 parent를 가리키는 span이 있는 trace는 읽을 수 없는 trace로 빠집니다. 아직 실행
+중인 trace가 그렇습니다. root span이 마지막에 오기 때문이며, 나중에 같은 명령을 다시 실행하면 됩니다. 다만
+기다려도 해결되지 않는 경우가 있습니다. 한 표본(Mac 한 대, 약 32시간, trace 1,521개)에서 이렇게 거부된 57개 중
+50개는 이미 끝난 턴이었고, root는 있는데 도구 span 하나가 끝내 export되지 않았습니다. `--allow-missing-parents`를
+붙이면 그런 trace도 읽고, step이 빠졌다는 것을 기록합니다(아래 Claude Code 절). 전에 읽혔다가 이번에 읽을 수 없게 된 trace의 이전 artifact는 남고 `query`가 계속 읽으며, 명령이 이를 알려 줍니다.
 `--redact-errors`를 새로 붙일 때는 새 디렉터리를 쓰세요. 남아 있던 artifact에는 오류 문자열이 그대로 있습니다.
 같은 trace를 담은 파일이 다른 이름으로 함께 있으면 `query`와 `summarize`가 그 디렉터리를 거부합니다.
 
@@ -474,9 +480,22 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
 - **span link가 다른 trace를 가리킵니다.** 요청 span마다 다른 trace의 span을 가리키는 link가
   있습니다. tracegraph는 그런 link에 원인을 기록하지 않고 ingest 때 알립니다
   (`otlp.foreign_trace_link`). 같은 trace 안에 있는 다른 span을 가리키는 link는 다른 span에서와 같이 원인입니다.
-- **턴의 root span이 마지막에 옵니다.** Claude Code는 턴이 끝날 때 `claude_code.interaction` span을
-  내보내는 것으로 관측됐습니다. 그 전에는 그 바로 아래 span들이 export에 없는 parent를 가리키고, 그런
-  span이 있는 trace는 전과 같이 불완전한 export로 거부됩니다.
+- **span이 export되지 않은 parent를 가리킬 수 있습니다.** Claude Code는 턴이 끝날 때
+  `claude_code.interaction` span을 내보내는 것으로 관측됐고, 그 전에는 그 바로 아래 span들이 export에 없는
+  parent를 가리킵니다. 그런데 위 표본에서는 그런 trace의 대부분이 끝난 턴이었습니다. 마지막 도구 호출에
+  승인된 `claude_code.tool.blocked_on_user` span만 있고 `claude_code.tool` span과 execution span이 없어서,
+  그 호출이 실행됐는지 trace로는 알 수 없습니다. Claude Code가 그 span을 빼는 이유는 확인되지 않았습니다.
+  그런 span이 있는 trace는 전과 같이 불완전한 export로 거부되며, `ingest-otlp`·`analyze`·`check`에
+  `--allow-missing-parents`를 주면 읽습니다. 이때:
+  - 그 span은 parent 없이 남습니다. 대신하는 edge를 만들지 않으므로, span link가 원인을 주지 않는 한 root
+    옆에 따로 섭니다.
+  - trace에 `otlp.missing_span_parent` gap이 그런 span 수만큼 기록되고, `inspect`·`explain`·`analyze`와
+    incident memo가 step이 빠졌다고 알립니다. 어느 step이 parent를 잃었는지는 기록되지 않으며, duration은
+    하한입니다.
+  - `check`는 빠진 step이 바꿀 수 있는 모든 rule에 `INSUFFICIENT_EVIDENCE`를 냅니다.
+  - `analyze --baseline`은 어느 한쪽에 이 gap이 있으면 비교를 거부하고(exit 2) `check`를 안내합니다.
+  - `graph.node.parent_id`를 선언한 span이 하나라도 있는 trace는 그래도 거부됩니다. span이 빠진 상태에서는
+    node id가 어느 span을 가리키는지 알 수 없기 때문입니다.
 - **검토 후보는 fail-closed 그대로입니다.** 실패한 도구 step이 이제 `tool-failure`에 맞으므로, 그런
   실행에서 `export-review-candidates tool-failure`는 더 이상 빈 보고서를 내지 않습니다. trace에
   `syncmill.run_id`가 없으면 `has no run_id`로 종료 코드 2가 됩니다. run id가 있을 때는 `Bash`처럼
@@ -708,7 +727,8 @@ current: recorded task markers: 1 interrupted · 1 scheduled; trace status repor
   export에 없는 span을 가리키는 link는 `otlp.unresolved_span_link`, trace를 지정하지 않은 link는
   `otlp.unscoped_span_link`, 다른 trace를 가리키는 link는 `otlp.foreign_trace_link`입니다. 앞의
   두 개는 이 trace의 span이 export에서 빠졌을 수 있다는 뜻이라 `check`에서 step이 빠졌을 수 있는
-  gap과 똑같이 다룹니다. trace를 넘는 원인은 어차피 비교하지 않으므로 마지막 것은 판정에
+  gap과 똑같이 다룹니다. `--allow-missing-parents`로 읽은 trace의 `otlp.missing_span_parent`도
+  같습니다. trace를 넘는 원인은 어차피 비교하지 않으므로 `otlp.foreign_trace_link`는 판정에
   영향을 주지 않습니다.
 - 새로 ingest한 artifact의 digest와, 그것으로 만든 분석 보고서·incident memo의 digest가
   바뀝니다. 보고서·memo 형식, 그 밖의 CLI 출력, exit code는 그대로입니다.

@@ -29,6 +29,11 @@ Honesty guards, mirrored from the LangGraph adapter:
   a partial/corrupt export; we raise rather than silently reparent the span to a new root.
   Likewise, a declared ``graph.node.parent_id`` that cannot be resolved and has no
   ``parentSpanId`` fallback raises — we never root a span whose declared parent we can't honor.
+  With ``allow_missing_parents`` the caller asks for such a trace to be read all the same: the
+  span is kept without that parent, no edge is recorded in its place, and the trace carries the
+  ``otlp.missing_span_parent`` capture gap, so the step the export lacks stays disclosed. A
+  trace in which any span declares ``graph.node.parent_id`` is refused even then: with a span
+  missing, which span a node id names is no longer known.
 * **Never invent causality.** Sequentially-adjacent sibling spans are *not* linked — only
   the declared parent and explicit links become edges, because only those are asserted by
   the source data. Guessing "B ran after A so A caused B" is exactly the fabrication the
@@ -567,6 +572,7 @@ class OTLPSpanAdapter:
         links_as_causes: bool = True,
         include_error_messages: bool = True,
         preserve_unset_status: bool = False,
+        allow_missing_parents: bool = False,
         causal_fidelity: CausalFidelity | None = None,
         links_preserved: bool | None = None,
         evaluation_channel: str | None = None,
@@ -594,6 +600,8 @@ class OTLPSpanAdapter:
             CausalFidelity.DECLARED_DAG if links_as_causes else CausalFidelity.PARENT_ONLY
         )
         self._links_preserved = links_as_causes if links_preserved is None else links_preserved
+        #: Read a trace in which a span names a parent the export lacks, instead of refusing it.
+        self._allow_missing_parents = allow_missing_parents
         self._spans_by_trace: dict[str, list[dict]] | None = None
 
     @classmethod
@@ -636,9 +644,19 @@ class OTLPSpanAdapter:
     @refuses_deep_nesting(TRACE_UNREADABLE)
     def ingest(self, trace_id: str) -> RawTrace:
         by_id = self._spans_of(trace_id)
-        parent_span = self._structural_parents(trace_id, by_id)
+        parent_span, missing_parents = self._structural_parents(
+            trace_id, by_id, allow_missing=self._allow_missing_parents
+        )
         depth = self._depths(parent_span)
         attrs = {sid: _attributes(by_id[sid]) for sid in by_id}
+        if missing_parents and any(_GRAPH_NODE_PARENT_ID in found for found in attrs.values()):
+            # One span carrying a node id is an unambiguous logical parent only while every
+            # span is there; the missing one may carry the same id.
+            raise ValueError(
+                f"trace {trace_id!r} has {missing_parents} span(s) whose parentSpanId is not in "
+                "the export and declares graph.node.parent_id; with a span missing, tracegraph "
+                "cannot tell which span a node id names, and will not read the trace"
+            )
         run_id = self._run_id(trace_id, attrs)
 
         start_nanos = {
@@ -681,6 +699,13 @@ class OTLPSpanAdapter:
             if channel is not None and (value := span.get(channel)) is not None
         }
         disclosures = Disclosures()
+        if missing_parents:
+            disclosures.add(
+                "otlp.missing_span_parent",
+                f"{missing_parents} span(s) name a parent span that is not in the export; they "
+                "were kept without that parent, and at least one step is missing.",
+                missing_parents,
+            )
         causes, origins = self._causes(
             by_id, attrs, prerank, parent_span, untimed, order_key, disclosures
         )
@@ -915,9 +940,16 @@ class OTLPSpanAdapter:
         return by_id
 
     @staticmethod
-    def _structural_parents(trace_id: str, by_id: dict[str, dict]) -> dict[str, str | None]:
-        """``spanId -> parentSpanId`` (None for roots), refusing dangling parents."""
+    def _structural_parents(
+        trace_id: str, by_id: dict[str, dict], *, allow_missing: bool = False
+    ) -> tuple[dict[str, str | None], int]:
+        """``spanId -> parentSpanId`` and how many spans name a parent the trace lacks.
+
+        Such a span is refused unless ``allow_missing``, in which case it is listed with no
+        parent, like a root, and counted.
+        """
         parents: dict[str, str | None] = {}
+        missing = 0
         for sid, span in by_id.items():
             pid = _first(span, "parentSpanId", "parent_span_id")
             if pid == "":
@@ -927,12 +959,24 @@ class OTLPSpanAdapter:
                 # span whose declared parent is merely malformed.
                 raise ValueError(f"span {sid!r} has a parentSpanId that is not a string")
             if pid is not None and pid not in by_id:
-                raise ValueError(
-                    f"span {sid!r} has parentSpanId {pid!r} not in trace {trace_id!r}; the "
-                    "export is partial/corrupt — tracegraph will not fabricate a root for it"
-                )
+                if not allow_missing:
+                    raise ValueError(
+                        f"span {sid!r} has parentSpanId {pid!r} not in trace {trace_id!r}; the "
+                        "export is partial/corrupt — tracegraph will not fabricate a root for it"
+                    )
+                if span.get("parentSpanId") is not None and span.get("parent_span_id") not in (None, ""):
+                    # Only the first spelling was read. The second may be malformed or name
+                    # another span, and this span is about to be kept on the first one's word.
+                    # Null and the empty string are an absent parent there, as above.
+                    raise ValueError(
+                        f"span {sid!r} has both parentSpanId and parent_span_id, and the one "
+                        f"read, {pid!r}, is not in trace {trace_id!r}; tracegraph will not "
+                        "keep the span without knowing which parent it names"
+                    )
+                missing += 1
+                pid = None
             parents[sid] = pid
-        return parents
+        return parents, missing
 
     @staticmethod
     def _depths(parent_span: dict[str, str | None]) -> dict[str, int]:
@@ -1144,7 +1188,8 @@ class OTLPSpanAdapter:
         ``parentSpanId`` — and if there is no ``parentSpanId`` either, we **raise** rather than
         fabricate a root for a declared parent we cannot honor (mirroring the dangling-parent
         guard). When no ``graph.node.parent_id`` is declared, ``parentSpanId`` is the parent;
-        ``None`` only when the span truly has no declared parent of either kind.
+        ``None`` when the span has no declared parent of either kind, or when its
+        ``parentSpanId`` names a span the export lacks and ``allow_missing_parents`` kept it.
 
         The third value says how a declared logical parent was resolved when that was not
         unambiguous: ``"by_timing"``, ``"by_order"`` or ``"fallback"``; otherwise ``None``.

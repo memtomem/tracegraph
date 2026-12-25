@@ -114,6 +114,7 @@ Frequently-used options, beyond `--out` / `--json-out`:
 | `--backend` | `query` | Use the optional LadybugDB Cypher accelerator instead of the pure-Python matcher. |
 | `--strict` | `query`, `summarize`, `export-review-candidates` | Fail with exit 2 when a directory holds a `*.json` file that is not a valid artifact, instead of skipping it with a warning. With `summarize` and `export-review-candidates`, also fail when a directory holds the `--out` file under another name in another directory (a hardlink), instead of leaving it out with a warning. Use it in CI gates, where a skipped corrupt run would otherwise read as "no match". |
 | `--strict` | `ingest-otlp --out-dir` | Write nothing and exit 2 when any trace of the export cannot be read. |
+| `--allow-missing-parents` | `ingest-otlp`, `analyze`, `check` | Read an OTLP trace in which a span names a parent span that is not in the export, instead of refusing it. The span is kept without that parent and the trace records `otlp.missing_span_parent`: a step is missing. No effect on an artifact or a Phoenix export. |
 | `--rule` | `check` | Rule to evaluate, repeatable; there is no default rule set. |
 
 ### Regression check
@@ -154,7 +155,11 @@ treated as unknown wherever a rule compares names, and LangGraph checkpoint name
 so the labeled topology rule is insufficient for LangGraph runs; the shape rule is not.
 `check` takes exactly one current and one baseline input (artifact, OTLP export, Phoenix export
 or `-`), never a directory, and never picks a baseline. It also assumes each input is a
-complete record of its run: an export missing a failing span cannot be told from a clean one.
+complete record of its run: an export missing a failing span cannot be told from a clean one
+when nothing in it points at the span. An omission that leaves a trace is a recorded capture gap and makes the rules it
+could change `INSUFFICIENT_EVIDENCE`: a link naming the missing span, or a parent naming it
+in a trace read with `--allow-missing-parents` (without the option that trace is refused,
+exit 2).
 The `--json-out` report is `tracegraph.check` v1 (`contracts/check-report.schema.json`), bound
 to both canonical artifact digests and each rule's id, version and parameters.
 
@@ -404,9 +409,14 @@ tracegraph ingest-otlp --file claude-code.otlp.jsonl --out-dir runs/
 tracegraph query tool-failure runs/
 ```
 
-A prompt still running has not sent its root span, so its trace is usually reported as
-unreadable and left out. Run the command again later: it adds what is new and replaces the
-files already there. For the same reason `--strict` tends to fail on a file still being written.
+A trace in which a span names a parent that is not in the export is reported as unreadable
+and left out. A prompt still running is one such trace, since its root span comes last: run
+the command again later, which adds what is new and replaces the files already there, and
+expect `--strict` to fail on a file still being written. Waiting does not always help. In one
+sample (one machine, about 32 hours, 1,521 traces) 57 traces were refused this way, and 50 of
+them were turns that had ended, with the root present and one tool span never exported.
+`--allow-missing-parents` reads such a trace all the same and records that a step is missing
+(see below).
 A trace that can no longer be read keeps its earlier artifact, which `query` still reads and
 the command points out. Use a new directory when you start passing `--redact-errors`: an
 artifact kept from before still holds its error text.
@@ -477,10 +487,24 @@ What the exports measured look like, and what follows from it:
   tracegraph records no cause for such a link and says so at ingest
   (`otlp.foreign_trace_link`); a link to another span present in the same trace is a cause, as
   for any span.
-- **A turn's root span arrives last.** Claude Code was observed to export the
-  `claude_code.interaction` span when the turn ends. Until then the spans directly under it name
-  a parent that is not in the export, and a trace with any such span is refused whole as a
-  partial export, as before.
+- **A span can name a parent that was never exported.** Claude Code was observed to export
+  the `claude_code.interaction` span when the turn ends, so until then the spans directly under
+  it name a parent that is not in the export. In the sample above, most such traces were
+  ended turns instead: the last tool call had its `claude_code.tool.blocked_on_user` span, with
+  the call accepted, and neither its `claude_code.tool` span nor an execution span, so the
+  trace does not say whether the call ran. Why Claude Code leaves the span out is not known.
+  A trace with any such span is refused whole as a partial export, as before, unless
+  `ingest-otlp`, `analyze` or `check` is given `--allow-missing-parents`. Then:
+  - the span is kept without that parent. No edge is put in its place, so it stands beside
+    the root unless a span link gives it a cause;
+  - the trace records `otlp.missing_span_parent`, counted per such span, and `inspect`,
+    `explain`, `analyze` and the incident memo say that a step is missing. Which steps lost a
+    parent is not recorded, and a duration is a lower bound;
+  - `check` gives `INSUFFICIENT_EVIDENCE` for every rule the missing step could change;
+  - `analyze --baseline` refuses the comparison (exit 2) when either side has the gap, and
+    points to `check`;
+  - a trace in which any span declares `graph.node.parent_id` is still refused: with a span
+    missing, which span a node id names is no longer known.
 - **Review candidates stay fail-closed.** A failed tool step now matches `tool-failure`, so
   `export-review-candidates tool-failure` no longer gives the empty report for such a run. It
   exits 2 with `has no run_id` when the trace carries no `syncmill.run_id`. With one, a named
@@ -735,7 +759,7 @@ means valid in-trace links only: `declared_dag` and `links_preserved` say how li
 not that every declared link resolved. A link that names this trace but no span in the export,
 names no trace, or names another trace is not recorded as a cause; each kind is disclosed on
 stderr and recorded as a capture gap (`otlp.unresolved_span_link`, `otlp.unscoped_span_link`,
-`otlp.foreign_trace_link`), and `check` treats the first two like a step that may be missing. Structural diff compares the derived tree and discloses
+`otlp.foreign_trace_link`), and `check` treats the first two like a step that may be missing, as it does `otlp.missing_span_parent`, the gap of a trace read with `--allow-missing-parents`. Structural diff compares the derived tree and discloses
 lossy step counts. Metrics sum available span observations: partial coverage and producer
 aggregation can undercount or double count. Coverage gaps are disclosed rather than absorbed
 — a wall duration derived from a subset of steps says so, one whose end precedes its start is

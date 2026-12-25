@@ -20,8 +20,27 @@ explicitly.
   writes. Without the option nothing changes except the error for an export of several traces,
   which now names it.
 
+- **`--allow-missing-parents` on `ingest-otlp`, `analyze` and `check` reads an OTLP trace in
+  which a span names a parent span that is not in the export.** Without the option such a trace
+  is refused whole, as before. With it the span is kept without that parent, no edge is put in
+  its place, and the trace records a new capture gap, `otlp.missing_span_parent`, counted per
+  such span. `inspect`, `explain`, `query --explain`, `analyze` and the incident memo say that
+  a step is missing, and `analyze` reports the duration as a lower bound. `check` treats the
+  gap like any other that may omit a step: rules it could change give
+  `INSUFFICIENT_EVIDENCE`. `analyze --baseline` refuses to compare (exit 2) when either side
+  carries the gap and points to `check`; the library raises `ValueError`. A trace in which any
+  span declares `graph.node.parent_id` is still refused, because with a span missing a node
+  id no longer names one span. The option does nothing on an artifact, where every reader goes
+  by the gap the artifact records, and a Phoenix export is refused as before. The artifact schema
+  version is unchanged; an older `check` or `summarize` reads the new code as a gap that may
+  hide anything, while an older `analyze` compares such an artifact without a warning.
+
 ### Changed
 
+- **The documentation no longer says that a refused Claude Code trace is a prompt still
+  running.** In a sample of 1,521 traces from one machine, 50 of the 57 refused for a missing
+  parent were turns that had ended, missing one tool span; running the command again later
+  does not read them. `--allow-missing-parents` does.
 - **`analyze --baseline` gives token and cost deltas for traces whose usage sits on model
   calls.** A delta needed the value on every step, so a Claude Code turn that called a tool
   never had one. It is now also given when both traces carry usage on `LLM`, `EMBEDDING` and
