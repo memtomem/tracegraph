@@ -16,7 +16,7 @@ from test_capture_provenance import gap_counts
 from typer.testing import CliRunner
 
 from tracegraph import artifact
-from tracegraph.adapters import OTLPSpanAdapter
+from tracegraph.adapters import OTLPSpanAdapter, PhoenixExportAdapter
 from tracegraph.analysis.diagnose import MISSING_PARENT_FIDELITY_WARNING, analyze
 from tracegraph.cli import app
 from tracegraph.model import EdgeOrigin
@@ -140,7 +140,14 @@ def test_a_complete_trace_reads_the_same_with_the_option():
 @pytest.mark.parametrize("allowed", [False, True])
 @pytest.mark.parametrize(
     "parent",
-    [{}, {"parentSpanId": None}, {"parentSpanId": ""}, {"parent_span_id": None}, {"parent_span_id": ""}],
+    [
+        {},
+        {"parentSpanId": None},
+        {"parentSpanId": ""},
+        {"parent_span_id": None},
+        {"parent_span_id": ""},
+        {"parentSpanId": "", "parent_span_id": ""},
+    ],
 )
 def test_an_absent_null_or_empty_parent_is_no_parent(parent, allowed):
     raw = ingest(doc(span("root"), {**span("other", at=1), **parent}), allow_missing_parents=allowed)
@@ -172,15 +179,28 @@ def test_a_missing_parent_beside_a_second_spelling_is_refused_either_way(second)
         {"parentSpanId": "gone", "parent_span_id": None},
         {"parentSpanId": "gone", "parent_span_id": ""},
         {"parentSpanId": None, "parent_span_id": "gone"},
+        {"parentSpanId": "", "parent_span_id": "gone"},
     ],
 )
-def test_a_null_or_empty_second_spelling_is_not_a_second_parent(parents):
+def test_a_null_or_empty_spelling_is_not_a_second_parent(parents):
     orphan = {**span("tool", at=1), **parents}
     with pytest.raises(ValueError) as refusal:
         ingest(doc(span("root"), orphan))
     assert str(refusal.value) == f"span 'tool' has parentSpanId 'gone' not in trace 't1'; {REFUSAL}"
     raw = ingest(doc(span("root"), orphan), allow_missing_parents=True)
     assert gap_counts(raw) == {"otlp.missing_span_parent": 1}
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+@pytest.mark.parametrize("empty", [None, ""])
+def test_an_empty_spelling_does_not_hide_the_parent_the_other_names(empty, allowed):
+    child = {**span("tool", at=1), "parentSpanId": empty, "parent_span_id": "root"}
+    raw = ingest(doc(span("root"), child), allow_missing_parents=allowed)
+    assert edges(raw) == {("tool", "root"): EdgeOrigin.SPAN_PARENT_FALLBACK}
+    assert gap_counts(raw) == {}
+    for malformed in ({"parent_span_id": 0}, {"parentSpanId": 0}):
+        with pytest.raises(ValueError, match="parentSpanId that is not a string"):
+            ingest(doc(span("root"), {**child, **malformed}), allow_missing_parents=allowed)
 
 
 @pytest.mark.parametrize("allowed", [False, True])
@@ -409,6 +429,30 @@ def test_the_ingest_command_does_not_carry_the_option_for_a_complete_trace(tmp_p
     result = cli("analyze", write(tmp_path, "whole", failing), "--allow-missing-parents")
     assert result.exit_code == 0, result.output
     assert "--allow-missing-parents" not in _commands(result.output)[0]
+
+
+def test_an_empty_phoenix_spelling_does_not_hide_the_parent_the_other_names():
+    def phoenix(sid, **parent):
+        return {"id": sid, "context": {"trace_id": "p1", "span_id": sid}, "name": sid,
+                "span_kind": "CHAIN", "status_code": "OK", **parent}
+
+    def read_child(**parent):
+        export = {"traceId": "p1", "spans": [phoenix("root"), phoenix("child", **parent)]}
+        return edges(PhoenixExportAdapter(export).ingest("p1"))
+
+    for empty in (None, ""):
+        assert read_child(parent_id=empty, parentId="root") == {
+            ("child", "root"): EdgeOrigin.SPAN_PARENT_FALLBACK
+        }
+    with pytest.raises(ValueError, match="not in trace"):
+        read_child(parent_id="", parentId="gone")
+    for parents in ({"parent_id": "", "parentId": 0}, {"parent_id": 0, "parentId": "root"}):
+        with pytest.raises(ValueError, match="parentSpanId that is not a string"):
+            read_child(**parents)
+    # With a parent under each, the first is read, as before.
+    assert read_child(parent_id="root", parentId="elsewhere") == {
+        ("child", "root"): EdgeOrigin.SPAN_PARENT_FALLBACK
+    }
 
 
 def test_a_phoenix_export_is_refused_as_before(tmp_path):

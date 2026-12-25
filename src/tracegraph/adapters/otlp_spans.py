@@ -951,9 +951,11 @@ class OTLPSpanAdapter:
         parents: dict[str, str | None] = {}
         missing = 0
         for sid, span in by_id.items():
-            pid = _first(span, "parentSpanId", "parent_span_id")
-            if pid == "":
-                pid = None  # protobuf-JSON writes an absent parent as the empty string
+            # protobuf-JSON writes an absent parent as the empty string, so an empty spelling
+            # does not stand in for a parent the other one names.
+            sent = [span.get(key) for key in ("parentSpanId", "parent_span_id")]
+            sent = [value for value in sent if value is not None and value != ""]
+            pid = sent[0] if sent else None
             if pid is not None and not isinstance(pid, str):
                 # `0`, `[]` or `false` used to read as "no parent", fabricating a root for a
                 # span whose declared parent is merely malformed.
@@ -964,10 +966,9 @@ class OTLPSpanAdapter:
                         f"span {sid!r} has parentSpanId {pid!r} not in trace {trace_id!r}; the "
                         "export is partial/corrupt — tracegraph will not fabricate a root for it"
                     )
-                if span.get("parentSpanId") is not None and span.get("parent_span_id") not in (None, ""):
+                if len(sent) > 1:
                     # Only the first spelling was read. The second may be malformed or name
                     # another span, and this span is about to be kept on the first one's word.
-                    # Null and the empty string are an absent parent there, as above.
                     raise ValueError(
                         f"span {sid!r} has both parentSpanId and parent_span_id, and the one "
                         f"read, {pid!r}, is not in trace {trace_id!r}; tracegraph will not "
