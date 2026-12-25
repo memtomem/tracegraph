@@ -76,6 +76,7 @@ from typing import Any, Iterator, NamedTuple
 from tracegraph.adapters.base import Disclosures
 from tracegraph.input_validation import (
     TRACE_UNREADABLE,
+    json_lines,
     loads,
     object_field,
     refuses_deep_nesting,
@@ -598,7 +599,7 @@ class OTLPSpanAdapter:
             documents = payload if isinstance(payload, list) else [payload]
         except json.JSONDecodeError:
             # The Collector file exporter writes one top-level TracesData object per line.
-            documents = [loads(line) for line in text.splitlines() if line.strip()]
+            documents = [loads(line) for line in json_lines(text)]
         return cls.from_documents(documents, **kwargs)
 
     @classmethod

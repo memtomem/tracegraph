@@ -33,7 +33,7 @@ from rich.tree import Tree
 
 from tracegraph import artifact
 from tracegraph._atomic_write import write_text_atomic
-from tracegraph.input_validation import loads as load_json
+from tracegraph.input_validation import json_lines, loads as load_json
 from tracegraph.analysis import PRESETS
 from tracegraph.analysis import check as regression_check
 from tracegraph.analysis.diagnose import (
@@ -321,7 +321,7 @@ def _parse_analysis_text(text: str, *, strict: bool = False) -> tuple[str, Any]:
     except json.JSONDecodeError:
         # The Collector file exporter writes one TracesData object per line; nothing else
         # has a line format. A line that is not JSON re-raises as "not valid JSON".
-        documents = [load_json(line, strict=strict) for line in text.splitlines() if line.strip()]
+        documents = [load_json(line, strict=strict) for line in json_lines(text)]
         if _route(documents, root=True, container="JSON Lines") != "otlp":
             raise ValueError(
                 "unsupported shape; JSON Lines input is read as an OTLP span export only; "
