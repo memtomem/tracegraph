@@ -1,7 +1,8 @@
 """Claude Code spans, as the OTLP adapter reads them.
 
 The files under ``tests/fixtures/claude_code`` are real exports (see the README there): what
-Claude Code 2.1.354 sent for three small tasks, rebuilt from an enumerated list of keys. The
+Claude Code 2.1.354 sent for three small tasks, and for two turns of real sessions in which a
+span names a parent that was not exported, rebuilt from an enumerated list of keys. The
 tests pin every step read from them. Shapes the real producer cannot be asked for on demand,
 such as a span that carries two conventions at once, are built by hand further down.
 """
@@ -31,6 +32,8 @@ from tracegraph.normalize import normalize
 runner = CliRunner()
 FIXTURES = Path(__file__).parent / "fixtures" / "claude_code"
 NAMES = ("ok", "fail-then-ok", "subagent-fail")
+#: Read only with ``allow_missing_parents``: a span names a parent the export does not hold.
+PARTIAL = ("no-root", "ended-turn")
 
 #: Tokens and cost of one request: prompt, completion, total, cost, currency.
 Telemetry = tuple[int | None, int | None, int | None, str | None, str | None]
@@ -82,6 +85,71 @@ ROWS: dict[str, dict[str, Row]] = {
 }
 #: Each request links to a span of another trace, which the adapter discloses and does not record.
 FOREIGN_LINKS = {"ok": 2, "fail-then-ok": 3, "subagent-fail": 4}
+# `no-root` is a turn caught while it ran: the interaction span, `0000000000000409`, had not
+# been exported, so the two requests and the two tool calls directly under it name a parent that
+# is not there. `ended-turn` is a turn that had ended, root and all: its last call was accepted
+# (`0000000000000523`, `blocked_on_user`), but the `claude_code.tool` span around it,
+# `0000000000000525`, and an execution span were never exported. So nine calls ran, and whether
+# the tenth did is not in the trace.
+PARTIAL_ROWS: dict[str, dict[str, Row]] = {
+    "no-root": {
+        "0000000000000401": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "0000000000000404"),
+        "0000000000000402": ("LLM", "claude_code.llm_request", "ok", (308970, 441, 309411, "0.0754966", "USD"), None),
+        "0000000000000403": ("TOOL", "Bash", "ok", None, "0000000000000404"),
+        "0000000000000404": ("CHAIN", "claude_code.tool", "ok", None, None),
+        "0000000000000405": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "0000000000000408"),
+        "0000000000000406": ("LLM", "claude_code.llm_request", "ok", (309884, 806, 310690, "0.0852336", "USD"), None),
+        "0000000000000407": ("TOOL", "Bash", "ok", None, "0000000000000408"),
+        "0000000000000408": ("CHAIN", "claude_code.tool", "ok", None, None),
+    },
+    "ended-turn": {
+        "0000000000000501": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "0000000000000504"),
+        "0000000000000502": ("LLM", "claude_code.llm_request", "ok", (704719, 478, 705197, "0.18031500000000003", "USD"), "0000000000000524"),
+        "0000000000000503": ("TOOL", "Bash", "ok", None, "0000000000000504"),
+        "0000000000000504": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "0000000000000505": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "0000000000000507"),
+        "0000000000000506": ("TOOL", "Bash", "ok", None, "0000000000000507"),
+        "0000000000000507": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "0000000000000508": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "000000000000050a"),
+        "0000000000000509": ("TOOL", "mcp__plugin_memtomem_memtomem__mem_status", "ok", None, "000000000000050a"),
+        "000000000000050a": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "000000000000050b": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "000000000000050e"),
+        "000000000000050c": ("LLM", "claude_code.llm_request", "ok", (706982, 1366, 708348, "0.186391", "USD"), "0000000000000524"),
+        "000000000000050d": ("TOOL", "mcp__plugin_memtomem_memtomem__mem_add", "ok", None, "000000000000050e"),
+        "000000000000050e": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "000000000000050f": ("LLM", "claude_code.llm_request", "ok", (708541, 134, 708675, "0.15655600000000003", "USD"), "0000000000000524"),
+        "0000000000000510": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "0000000000000512"),
+        "0000000000000511": ("TOOL", "Bash", "ok", None, "0000000000000512"),
+        "0000000000000512": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "0000000000000513": ("LLM", "claude_code.llm_request", "ok", (708894, 189, 709083, "0.14831980000000003", "USD"), "0000000000000524"),
+        "0000000000000514": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "0000000000000516"),
+        "0000000000000515": ("TOOL", "Bash", "ok", None, "0000000000000516"),
+        "0000000000000516": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "0000000000000517": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "000000000000051a"),
+        "0000000000000518": ("LLM", "claude_code.llm_request", "ok", (709681, 216, 709897, "0.1524024", "USD"), "0000000000000524"),
+        "0000000000000519": ("TOOL", "Bash", "ok", None, "000000000000051a"),
+        "000000000000051a": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "000000000000051b": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "000000000000051d"),
+        "000000000000051c": ("TOOL", "Bash", "ok", None, "000000000000051d"),
+        "000000000000051d": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "000000000000051e": ("LLM", "claude_code.llm_request", "ok", (711868, 158, 712026, "0.16259980000000002", "USD"), "0000000000000524"),
+        "000000000000051f": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, "0000000000000521"),
+        "0000000000000520": ("TOOL", "Bash", "ok", None, "0000000000000521"),
+        "0000000000000521": ("CHAIN", "claude_code.tool", "ok", None, "0000000000000524"),
+        "0000000000000522": ("LLM", "claude_code.llm_request", "ok", (712357, 93, 712450, "0.1481532", "USD"), "0000000000000524"),
+        "0000000000000523": ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, None),
+        "0000000000000524": ("AGENT", "claude_code.interaction", "ok", None, None),
+    },
+}
+PARTIAL_TOTALS = {
+    "no-root": (618854, 1247, 620101, "0.1607302"),
+    "ended-turn": (4963042, 2634, 4965676, "1.13473720000000011"),
+}
+#: Spans whose parent is missing, and links to another trace, per partial fixture.
+PARTIAL_GAPS = {
+    "no-root": {"otlp.missing_span_parent": 4, "otlp.foreign_trace_link": 2},
+    "ended-turn": {"otlp.missing_span_parent": 1, "otlp.foreign_trace_link": 7},
+}
 #: What `analyze` must add up: prompt, completion, total tokens, cost.
 TOTALS = {
     "ok": (51853, 87, 51940, "0.0060629"),
@@ -151,7 +219,7 @@ _RESOURCE = [
     {"key": "service.version", "value": {"stringValue": "2.1.354"}},
 ]
 # Ids were replaced when the fixtures were made; these are the replacement shapes.
-_SPAN_ID = {"type": "string", "pattern": "^0{13}[1-3][0-9a-f]{2}$"}
+_SPAN_ID = {"type": "string", "pattern": "^0{13}[1-5][0-9a-f]{2}$"}
 _NANOS = {"type": "string", "pattern": "^[0-9]{19}$"}
 
 
@@ -170,7 +238,15 @@ _ATTRIBUTES = {
     "gen_ai.operation.name": _attribute(
         "gen_ai.operation.name", "stringValue", {"enum": ["chat", "execute_tool", "invoke_agent"]}
     ),
-    "tool_name": _attribute("tool_name", "stringValue", {"enum": ["Agent", "Bash", "SubagentHandback"]}),
+    "tool_name": _attribute("tool_name", "stringValue", {
+        "enum": [
+            "Agent",
+            "Bash",
+            "SubagentHandback",
+            "mcp__plugin_memtomem_memtomem__mem_add",
+            "mcp__plugin_memtomem_memtomem__mem_status",
+        ]
+    }),
     "gen_ai.usage.input_tokens": _attribute(
         "gen_ai.usage.input_tokens", "intValue", {"type": "integer", "minimum": 0}
     ),
@@ -184,7 +260,7 @@ _SPAN = {
     "additionalProperties": False,
     "required": ["traceId", "spanId", "name", "startTimeUnixNano", "endTimeUnixNano", "status", "attributes"],
     "properties": {
-        "traceId": {"type": "string", "pattern": "^0{24}c0de000[1-3]$"},
+        "traceId": {"type": "string", "pattern": "^0{24}c0de000[1-5]$"},
         "spanId": _SPAN_ID,
         "parentSpanId": _SPAN_ID,
         "name": {"enum": [f"claude_code.{kind}" for kind in _SPAN_TYPES]},
@@ -207,8 +283,8 @@ _SPAN = {
                 "additionalProperties": False,
                 "required": ["traceId", "spanId", "attributes"],
                 "properties": {
-                    "traceId": {"type": "string", "pattern": "^f0{28}[1-3]0[1-9]$"},
-                    "spanId": {"type": "string", "pattern": "^f0{12}[1-3]0[1-9]$"},
+                    "traceId": {"type": "string", "pattern": "^f0{28}[1-5]0[1-9]$"},
+                    "spanId": {"type": "string", "pattern": "^f0{12}[1-5]0[1-9]$"},
                     "attributes": {"const": [{"key": "link.type", "value": {"stringValue": "parent_of"}}]},
                 },
             },
@@ -257,13 +333,25 @@ def _violations(doc: dict) -> list[str]:
 
 def test_the_fixture_directory_holds_exactly_the_checked_exports():
     assert sorted(path.name for path in FIXTURES.iterdir()) == sorted(
-        ["README.md", *(f"{name}.otlp.jsonl" for name in NAMES)]
+        ["README.md", *(f"{name}.otlp.jsonl" for name in (*NAMES, *PARTIAL))]
     )
 
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", (*NAMES, *PARTIAL))
 def test_a_fixture_holds_only_the_enumerated_keys_and_values(name):
     assert _violations(_fixture(name)) == []
+
+
+@pytest.mark.parametrize("number, name", enumerate((*NAMES, *PARTIAL), start=1))
+def test_a_fixture_uses_only_its_own_replacement_ids(number, name):
+    # The schema allows the ids of every fixture; each file may use those of its number only.
+    spans = _spans(_fixture(name))
+    assert {s["traceId"] for s in spans} == {f"{'0' * 24}c0de000{number}"}
+    own = {s["spanId"] for s in spans} | {s["parentSpanId"] for s in spans if "parentSpanId" in s}
+    assert {sid[:14] for sid in own} == {f"{'0' * 13}{number}"}
+    links = [link for s in spans for link in s.get("links", [])]
+    assert {link["traceId"][:30] for link in links} == {f"f{'0' * 28}{number}"}
+    assert {link["spanId"][:14] for link in links} == {f"f{'0' * 12}{number}"}
 
 
 def _plant(change):
@@ -329,6 +417,48 @@ def test_every_fixture_step_reads_as_its_span_says(name):
     raw = _ingest(_fixture(name))
     assert _rows(raw) == ROWS[name]
     assert [step.unknown_fields for step in raw.steps] == [[]] * len(raw.steps)
+
+
+@pytest.mark.parametrize("name", PARTIAL)
+def test_a_partial_fixture_is_refused_unless_asked_for_and_then_reads_span_by_span(name):
+    doc = _fixture(name)
+    with pytest.raises(ValueError, match="not in trace"):
+        _ingest(doc)
+    raw = _ingest(doc, allow_missing_parents=True)
+    assert _rows(raw) == PARTIAL_ROWS[name]
+    assert [step.unknown_fields for step in raw.steps] == [[]] * len(raw.steps)
+    present = {s["spanId"] for s in _spans(doc)}
+    parents = {(s["spanId"], s["parentSpanId"]) for s in _spans(doc) if s.get("parentSpanId") in present}
+    assert {(e.src, e.dst) for e in raw.causal_edges} == parents
+    assert gap_counts(raw) == PARTIAL_GAPS[name]
+    assert sum("name a parent span that is not in the export" in w for w in raw.ingest_warnings) == 1
+
+
+@pytest.mark.parametrize("name", PARTIAL)
+def test_analyze_reads_a_partial_fixture_the_same_from_the_export_and_the_artifact(tmp_path, name):
+    source = tmp_path / "export.otlp.jsonl"
+    source.write_bytes((FIXTURES / f"{name}.otlp.jsonl").read_bytes())
+    assert _cli("analyze", source).exit_code == 2
+    direct, stored = tmp_path / "direct.json", tmp_path / "stored.json"
+    assert _cli("analyze", source, "--allow-missing-parents", "--json-out", direct).exit_code == 0
+    ingested = _artifact(tmp_path, _fixture(name), "ingested", "--allow-missing-parents")
+    assert _cli("analyze", ingested, "--json-out", stored).exit_code == 0
+    assert direct.read_bytes() == stored.read_bytes()
+    report = json.loads(direct.read_text(encoding="utf-8"))
+    assert sum("named a parent span that is not in the export" in w for w in report["warnings"]) == 1
+    metrics = report["metrics"]
+    read = tuple(metrics[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens", "total_cost"))
+    assert read == PARTIAL_TOTALS[name]
+
+
+def test_the_ended_turn_keeps_its_root_and_the_accepted_call_but_no_tool_step_for_it():
+    raw = _ingest(_fixture("ended-turn"), allow_missing_parents=True)
+    rows = _rows(raw)
+    assert rows["0000000000000524"] == ("AGENT", "claude_code.interaction", "ok", None, None)
+    assert rows["0000000000000523"] == ("CHAIN", "claude_code.tool.blocked_on_user", "ok", None, None)
+    # Ten calls were put to the user and nine tool steps exist.
+    assert sum(row[1] == "claude_code.tool.blocked_on_user" for row in rows.values()) == 10
+    assert sum(row[0] == "TOOL" for row in rows.values()) == 9
 
 
 @pytest.mark.parametrize("name", NAMES)

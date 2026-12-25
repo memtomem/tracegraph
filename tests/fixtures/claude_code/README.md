@@ -1,7 +1,7 @@
 # Claude Code trace fixtures
 
-Real OpenTelemetry trace exports from Claude Code 2.1.354, captured on 2026-12-24 and reduced
-to an enumerated list of keys. `tests/test_claude_code_spans.py` pins what the OTLP adapter
+Real OpenTelemetry trace exports from Claude Code 2.1.354, captured on 2026-12-24 and
+2026-12-25 and reduced to an enumerated list of keys. `tests/test_claude_code_spans.py` pins what the OTLP adapter
 reads from every span in them, and checks that the files hold nothing outside the list below.
 
 ## How they were made
@@ -31,6 +31,16 @@ settings already set it in their `env`, the per-process variable did not overrid
 | `fail-then-ok.otlp.jsonl` | run `sh -c 'exit 3'`, then `echo fixture-ok` | 10 | the first Bash execution span has status ERROR, message `ShellError`; the second succeeded |
 | `subagent-fail.otlp.jsonl` | launch one subagent that runs `sh -c 'exit 3'` | 14 | the subagent's requests and its failed Bash call nest under the `Agent` execution span, which succeeded |
 
+Two files were not made that way. Each is one trace of an interactive session of the same
+version, taken from a receiver's file and rebuilt from the same keys; what was asked in those
+turns is not recorded here. In both a span names a parent the file does not hold, so both are
+refused unless `allow_missing_parents` is given.
+
+| file | captured | spans | what it holds |
+|---|---|---|---|
+| `no-root.otlp.jsonl` | 2026-12-25, while the turn was running | 8 | two requests and two Bash calls; the `claude_code.interaction` span above them, `0000000000000409`, had not been exported, so four spans name a missing parent |
+| `ended-turn.otlp.jsonl` | 2026-12-24, after the turn had ended | 36 | the interaction, seven requests and ten tool calls, two of them to MCP tools; the last call has only its `claude_code.tool.blocked_on_user` span, whose parent `0000000000000525` was never exported, and no execution span |
+
 ## What was kept
 
 Each span was rebuilt from the keys below and nothing else. Left out: account, organization
@@ -55,8 +65,12 @@ value types, are as sent.
 | `ok` | Bash | none | 51853 / 87 / 51940 | 0.0060629 | 2 |
 | `fail-then-ok` | Bash, Bash | `0000000000000205` (Bash) | 81015 / 114 / 81129 | 0.075603599999999996 | 3 |
 | `subagent-fail` | Agent, Bash, SubagentHandback | `0000000000000309` (Bash) | 96928 / 319 / 97247 | 0.1365997 | 4 |
+| `no-root` (with `allow_missing_parents`) | Bash, Bash | none | 618854 / 1247 / 620101 | 0.1607302 | 2 |
+| `ended-turn` (with `allow_missing_parents`) | Bash seven times, `mcp__plugin_memtomem_memtomem__mem_status`, `mcp__plugin_memtomem_memtomem__mem_add` | none | 4963042 / 2634 / 4965676 | 1.13473720000000011 | 7 |
 
-The row-by-row expectation is `ROWS` in the test module.
+The row-by-row expectation is `ROWS` in the test module, and `PARTIAL_ROWS` for the last two,
+which also record `otlp.missing_span_parent`: four of the eight spans of `no-root`, one of
+`ended-turn`.
 
 ## Refreshing them
 

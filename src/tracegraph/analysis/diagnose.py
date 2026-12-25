@@ -84,6 +84,11 @@ HEURISTIC_PARENT_FIDELITY_WARNING = (
     "Some causal parents were chosen heuristically at ingest, by start order or by falling back "
     "to the span parent; a chain through them is inferred, not declared."
 )
+#: The gap is recorded per trace, so the sentence never says which steps it concerns.
+MISSING_PARENT_FIDELITY_WARNING = (
+    "Some spans named a parent span that is not in the export and were kept without it; at "
+    "least one step is missing, and which steps lost a parent is not recorded."
+)
 #: Follows the task markers in reports and memos: the markers are records, and the trace status
 #: is defined by failures alone, so neither says whether the run completed.
 TRACE_STATUS_SCOPE = (
@@ -95,6 +100,14 @@ def has_heuristic_edges(nt: NormalizedTrace) -> bool:
     """Whether the trace's capture record discloses a causal parent chosen heuristically."""
     capture = nt.trace.capture
     return capture is not None and any(gap.code in HEURISTIC_EDGE_GAP_CODES for gap in capture.gaps)
+
+
+def has_missing_parents(nt: NormalizedTrace) -> bool:
+    """Whether the trace was read although a span's parent was missing from the export."""
+    capture = nt.trace.capture
+    return capture is not None and any(
+        gap.code == "otlp.missing_span_parent" for gap in capture.gaps
+    )
 
 
 def recorded_task_markers(nt: NormalizedTrace) -> str:
@@ -451,6 +464,10 @@ def _metrics_with_notes(nt: NormalizedTrace) -> tuple[MetricSummary, list[str], 
                 gaps.append(f"{len(starts)} of {total} reported a usable start")
             if len(ends) < total:
                 gaps.append(f"{len(ends)} of {total} reported an end")
+            if has_missing_parents(nt):
+                gaps.append(
+                    "a span missing from the export may have begun earlier or ended later"
+                )
             if gaps:
                 notes.append(
                     "wall_duration_ms is a lower bound: " + "; ".join(gaps) + "."
@@ -776,6 +793,16 @@ def analyze(nt: NormalizedTrace, *, baseline: NormalizedTrace | None = None) -> 
     if baseline is not None:
         baseline = _validated_copy(baseline)
         validate_structure(baseline)
+        for label, side in (("current", nt), ("baseline", baseline)):
+            if has_missing_parents(side):
+                # Topology, behavior changes and every delta assume both sides hold all their
+                # steps, and none of those fields can say "unknown".
+                raise ValueError(
+                    f"the {label} trace was read with a parent span missing from the export "
+                    "(otlp.missing_span_parent), so at least one of its steps is missing and "
+                    "no part of a comparison would hold; `tracegraph check` compares such "
+                    "traces and reports what the evidence cannot decide"
+                )
     primary, propagated = _failures(nt)
     patterns = pattern_findings(nt)
     metrics, metric_notes, complete = _metrics_with_notes(nt)
@@ -809,6 +836,8 @@ def analyze(nt: NormalizedTrace, *, baseline: NormalizedTrace | None = None) -> 
             warnings.append(f"{label}: {_clause(LINKS_PRESERVED_FIDELITY_WARNING)}")
         if has_heuristic_edges(trace):
             warnings.append(f"{label}: {_clause(HEURISTIC_PARENT_FIDELITY_WARNING)}")
+        if has_missing_parents(trace):
+            warnings.append(f"{label}: {_clause(MISSING_PARENT_FIDELITY_WARNING)}")
         markers = recorded_task_markers(trace)
         if markers:
             warnings.append(f"{label}: recorded task markers: {markers}; {TRACE_STATUS_SCOPE}.")
