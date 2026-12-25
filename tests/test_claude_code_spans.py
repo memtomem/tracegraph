@@ -342,6 +342,18 @@ def test_a_fixture_holds_only_the_enumerated_keys_and_values(name):
     assert _violations(_fixture(name)) == []
 
 
+@pytest.mark.parametrize("number, name", enumerate((*NAMES, *PARTIAL), start=1))
+def test_a_fixture_uses_only_its_own_replacement_ids(number, name):
+    # The schema allows the ids of every fixture; each file may use those of its number only.
+    spans = _spans(_fixture(name))
+    assert {s["traceId"] for s in spans} == {f"{'0' * 24}c0de000{number}"}
+    own = {s["spanId"] for s in spans} | {s["parentSpanId"] for s in spans if "parentSpanId" in s}
+    assert {sid[:14] for sid in own} == {f"{'0' * 13}{number}"}
+    links = [link for s in spans for link in s.get("links", [])]
+    assert {link["traceId"][:30] for link in links} == {f"f{'0' * 28}{number}"}
+    assert {link["spanId"][:14] for link in links} == {f"f{'0' * 12}{number}"}
+
+
 def _plant(change):
     doc = _fixture("fail-then-ok")
     change(doc, _spans(doc))
