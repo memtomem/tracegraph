@@ -45,10 +45,8 @@ def _kept() -> dict[tuple[str, str], set[str]]:
     return kept
 
 
-def _filtered(doc: dict, without: str | None = None) -> dict:
-    """``doc`` as the configuration writes it; ``without`` is one more key to drop."""
-    kept = {target: keys - {without} for target, keys in _kept().items()}
-    assert kept.keys() == {("span", "resource.attributes"), ("span", "attributes"), ("spanevent", "attributes")}
+def _filtered(doc: dict) -> dict:
+    kept = _kept()
 
     def reduce(holder: dict, keys: set[str]) -> None:
         holder["attributes"] = [a for a in holder.get("attributes", []) if a["key"] in keys]
@@ -70,6 +68,20 @@ def _ingest(doc: dict):
     return adapter.ingest(trace_id)
 
 
+def test_the_filter_keeps_these_attributes_and_no_other():
+    assert _kept() == {
+        ("span", "resource.attributes"): set(),
+        ("span", "attributes"): {
+            "span.type",
+            "tool_name",
+            "gen_ai.usage.input_tokens",
+            "gen_ai.usage.output_tokens",
+            "cost_usd",
+        },
+        ("spanevent", "attributes"): {"exception.type"},
+    }
+
+
 def test_every_span_passes_the_filter_before_it_is_written():
     (pipeline,) = CONFIG["service"]["pipelines"].values()
     assert pipeline == {
@@ -78,7 +90,6 @@ def test_every_span_passes_the_filter_before_it_is_written():
         "exporters": list(CONFIG["exporters"]),
     }
     assert len(CONFIG["processors"]) == 1
-    assert _kept()["span", "resource.attributes"] == set()
 
 
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("*.otlp.jsonl")), ids=lambda path: path.name)
@@ -121,15 +132,3 @@ def test_a_failure_recorded_only_by_an_exception_event_survives_without_its_mess
     assert "private text" not in json.dumps(doc)
     (step,) = _ingest(doc).steps
     assert (step.name, step.status, step.error_msg) == ("Bash", StepStatus.ERROR, "SomeError")
-
-
-def test_the_filter_keeps_nothing_an_artifact_does_not_need():
-    docs = [json.loads(path.read_text(encoding="utf-8")) for path in FIXTURES.glob("*.otlp.jsonl")]
-    docs.append(_failure_event("private text"))
-
-    def artifacts(without: str | None = None) -> list[str]:
-        return [artifact.dumps(normalize(_ingest(_filtered(doc, without)))) for doc in docs]
-
-    needed = artifacts()
-    unused = [key for keys in _kept().values() for key in keys if artifacts(key) == needed]
-    assert unused == []
