@@ -489,8 +489,8 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
   `--allow-missing-parents`를 주면 읽습니다. 이때:
   - 그 span은 parent 없이 남습니다. 대신하는 edge를 만들지 않으므로, span link가 원인을 주지 않는 한 root
     옆에 따로 섭니다.
-  - trace에 `otlp.missing_span_parent` gap이 그런 span 수만큼 기록되고, `inspect`·`explain`·`analyze`와
-    incident memo가 step이 빠졌다고 알립니다. 어느 step이 parent를 잃었는지는 기록되지 않으며, duration은
+  - trace에 `otlp.missing_span_parent` gap이 그런 span 수만큼 기록되고,
+    `inspect`·`explain`·`query --explain`·`analyze`와 incident memo가 step이 빠졌다고 알립니다. 어느 step이 parent를 잃었는지는 기록되지 않으며, duration은
     하한입니다.
   - `check`는 빠진 step이 바꿀 수 있는 모든 rule에 `INSUFFICIENT_EVIDENCE`를 냅니다.
   - `analyze --baseline`은 어느 한쪽에 이 gap이 있으면 비교를 거부하고(exit 2) `check`를 안내합니다.

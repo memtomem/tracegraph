@@ -292,8 +292,11 @@ def _check(tmp_path, current, baseline, *flags):
     return result, (json.loads(report.read_text(encoding="utf-8")) if report.exists() else None)
 
 
-def test_check_refuses_the_export_without_the_option(tmp_path):
-    result, report = _check(tmp_path, write(tmp_path, "partial", PARTIAL), write(tmp_path, "whole", WHOLE))
+@pytest.mark.parametrize("partial_side", ["current", "baseline"])
+def test_check_refuses_the_export_without_the_option(tmp_path, partial_side):
+    sides = {"current": WHOLE, "baseline": WHOLE, partial_side: PARTIAL}
+    exports = {side: write(tmp_path, side, document) for side, document in sides.items()}
+    result, report = _check(tmp_path, exports["current"], exports["baseline"])
     assert result.exit_code == 2 and report is None
     assert "not in trace" in flat(result.output)
 
@@ -429,6 +432,15 @@ def test_the_ingest_command_does_not_carry_the_option_for_a_complete_trace(tmp_p
     result = cli("analyze", write(tmp_path, "whole", failing), "--allow-missing-parents")
     assert result.exit_code == 0, result.output
     assert "--allow-missing-parents" not in _commands(result.output)[0]
+
+
+def test_summarize_counts_the_trace_as_one_that_may_hide_matches(tmp_path):
+    out = tmp_path / "summary.json"
+    result = cli("summarize", "tool-failure", stored(tmp_path, "partial", PARTIAL, "--allow-missing-parents"),
+                 stored(tmp_path, "whole", doc(span("root", trace="t2"))), "--out", out)
+    assert result.exit_code == 0, result.output
+    coverage = json.loads(out.read_text(encoding="utf-8"))["coverage"]
+    assert (coverage["traces_may_hide_matches"], coverage["traces_with_disclosed_gaps"]) == (1, 1)
 
 
 def test_an_empty_phoenix_spelling_does_not_hide_the_parent_the_other_names():
