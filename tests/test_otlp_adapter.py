@@ -343,6 +343,69 @@ def test_snake_case_keys_are_accepted():
     assert _caused(adapter.ingest("t")) == {("b", "a")}
 
 
+def _one_span(tid):
+    return [{"traceId": tid, "spanId": "1", "name": "n"}]
+
+
+def _both_resource_spellings(first, second):
+    return {
+        "resourceSpans": first and [{"scopeSpans": [{"spans": _one_span(first)}]}],
+        "resource_spans": second and [{"scopeSpans": [{"spans": _one_span(second)}]}],
+    }
+
+
+def _both_scope_spellings(first, second):
+    return {"resourceSpans": [{
+        "scopeSpans": first and [{"spans": _one_span(first)}],
+        "scope_spans": second and [{"spans": _one_span(second)}],
+    }]}
+
+
+_BOTH_SPELLINGS = [
+    (_both_resource_spellings, "both resourceSpans and resource_spans"),
+    (_both_scope_spellings, "both scopeSpans and scope_spans"),
+]
+
+
+@pytest.mark.parametrize(("document", "message"), _BOTH_SPELLINGS)
+@pytest.mark.parametrize("read", [
+    OTLPSpanAdapter,
+    lambda doc: OTLPSpanAdapter.from_documents([doc]),
+    lambda doc: OTLPSpanAdapter.from_json(json.dumps(doc)),
+])
+@pytest.mark.parametrize("ids", [("a", "b"), ([], "b"), ("a", [])])
+def test_an_object_with_both_container_spellings_is_refused(document, message, read, ids):
+    # Only one spelling used to be read, and the spans under the other vanished silently.
+    with pytest.raises(ValueError, match=message):
+        read(document(*ids)).discover()
+
+
+@pytest.mark.parametrize("document", [d for d, _ in _BOTH_SPELLINGS])
+@pytest.mark.parametrize("ids", [("a", None), (None, "a")])
+def test_a_null_spelling_does_not_count(document, ids):
+    assert OTLPSpanAdapter.from_json(json.dumps(document(*ids))).discover() == ["a"]
+
+
+def test_separate_objects_may_spell_their_containers_differently():
+    documents = [_both_resource_spellings("a", None), _both_resource_spellings(None, "b")]
+    assert OTLPSpanAdapter.from_documents(documents).discover() == ["a", "b"]
+
+
+@pytest.mark.parametrize(("document", "message"), _BOTH_SPELLINGS)
+@pytest.mark.parametrize("command", [
+    ["ingest-otlp", "--trace", "a", "--out", "out", "--file"],
+    ["ingest-otlp", "--out-dir", "out", "--file"],
+    ["analyze", "--trace", "a", "--json-out", "out"],
+])
+def test_cli_refuses_both_container_spellings(tmp_path, monkeypatch, document, message, command):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "e.json").write_text(json.dumps(document("a", "b")), encoding="utf-8")
+    res = CliRunner().invoke(app, [*command, "e.json"])
+    assert res.exit_code == 2, res.output
+    assert message in " ".join(res.output.replace("│", " ").split())
+    assert not (tmp_path / "out").exists()
+
+
 def test_collector_jsonl_documents_are_merged():
     first = {"resourceSpans": [{"scopeSpans": [{"spans": [
         {"traceId": "t", "spanId": "a", "name": "root", "attributes": []}
