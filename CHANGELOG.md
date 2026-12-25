@@ -62,6 +62,13 @@ explicitly.
   `analyze` and `check` now exit 2 and name both. An empty array counts as a value, `null` does
   not. Either spelling alone is read as before, and so are separate objects that differ in
   spelling. (#222)
+- **A JSON object that repeats a key is refused.** Only the last value was read, so a failed
+  span or step under the first could disappear without a message and `check` could answer
+  `PASS`. Commands now treat such an artifact, OTLP export or Phoenix export like any other file
+  they cannot read, and name the key: most exit 2, `validate` reports it as invalid and exits
+  1, and a directory input skips it with a warning or fails with `--strict`. Output from the
+  Phoenix CLI is refused as invalid JSON. The library's text and file readers raise
+  `ValueError`. Objects the caller already decoded cannot be checked. (#231)
 
 ## 0.11.0 - 2026-12-25
 
