@@ -289,6 +289,7 @@ CAPTURE_GAP_CODES = frozenset(
         "otlp.foreign_trace_link",
         "otlp.graph_parent_by_timing",
         "otlp.graph_parent_fallback",
+        "otlp.missing_span_parent",
         "otlp.unreadable_component_cost",
         "otlp.unreadable_cost_currency",
         "otlp.unreadable_timestamp",

@@ -735,7 +735,7 @@ def test_a_task_failure_lost_to_a_malformed_write_cannot_decide_topology():
 
 OMITS_STEPS = ["langgraph.malformed_pending_writes", "langgraph.undecided_interrupt",
                "langgraph.unapplied_command_goto", "langgraph.unknown_send_target",
-               "otlp.unresolved_span_link", "otlp.unscoped_span_link"]
+               "otlp.missing_span_parent", "otlp.unresolved_span_link", "otlp.unscoped_span_link"]
 
 
 @pytest.mark.parametrize("code", OMITS_STEPS)

@@ -38,10 +38,11 @@ from tracegraph.analysis import PRESETS
 from tracegraph.analysis import check as regression_check
 from tracegraph.analysis.diagnose import (
     HEURISTIC_PARENT_FIDELITY_WARNING,
+    MISSING_PARENT_FIDELITY_WARNING,
     AnalysisReport,
     FailureFinding,
 )
-from tracegraph.analysis.diagnose import has_heuristic_edges
+from tracegraph.analysis.diagnose import has_heuristic_edges, has_missing_parents
 from tracegraph.analysis.diagnose import analyze as build_analysis
 from tracegraph.analysis.diagnose import save_atomic as save_analysis_report
 from tracegraph.analysis import motifs
@@ -364,18 +365,31 @@ def _require_selected_trace(
 
 
 def _load_analysis_source(
-    source: str, trace_id: str | None = None, *, option: str = "--trace"
+    source: str,
+    trace_id: str | None = None,
+    *,
+    option: str = "--trace",
+    allow_missing_parents: bool = False,
 ) -> NormalizedTrace:
-    return _load_analysis_input(source, trace_id, option=option).trace
+    return _load_analysis_input(
+        source, trace_id, option=option, allow_missing_parents=allow_missing_parents
+    ).trace
 
 
 def _load_analysis_input(
-    source: str, trace_id: str | None = None, *, strict_json: bool = False, option: str = "--trace"
+    source: str,
+    trace_id: str | None = None,
+    *,
+    strict_json: bool = False,
+    option: str = "--trace",
+    allow_missing_parents: bool = False,
 ) -> _AnalysisInput:
     """Strictly identify a tracegraph artifact, OTLP span export or Phoenix CLI trace export.
 
     ``trace_id`` picks one trace out of an export. An artifact holds exactly one trace, so a
     selector there must name it; ``option`` is the flag blamed when it does not.
+    ``allow_missing_parents`` reaches an OTLP export only: an artifact already records how it
+    was read, and a Phoenix export is refused as before.
     """
     try:
         kind, payload = _parse_analysis_text(_read_source(source), strict=strict_json)
@@ -387,7 +401,8 @@ def _load_analysis_input(
             # Defaults identical to ingest-otlp: links are causes, error text is kept in the
             # normalized trace, UNSET reads as ok. Reports still apply safe-v1.
             adapter = OTLPSpanAdapter.from_documents(
-                payload if isinstance(payload, list) else [payload]
+                payload if isinstance(payload, list) else [payload],
+                allow_missing_parents=allow_missing_parents,
             )
             nt = _normalize_read(adapter.ingest(_select_trace(adapter, trace_id, what="OTLP export")))
         else:
@@ -738,8 +753,13 @@ def _render_next_steps(
     saved_artifact: Path | None = None,
     json_out: Path | None = None,
     project: str | None = None,
+    allow_missing_parents: bool = False,
 ) -> None:
-    """Called only after requested writes succeed; never saves or executes guidance."""
+    """Called only after requested writes succeed; never saves or executes guidance.
+
+    ``allow_missing_parents``: the trace was read from an OTLP export only because that option
+    was given, so the ingest command shown needs it too.
+    """
     if json_out is not None:
         _print_evidence("\nSaved JSON report: " + _argument_text(str(json_out)))
     shown = entries[:limit]
@@ -789,6 +809,7 @@ def _render_next_steps(
             _show_investigation_command([
                 "tracegraph", ingest, "--file=" + ("-" if replay else source),
                 "--trace=" + report.trace_id, "--out=" + target,
+                *(["--allow-missing-parents"] if allow_missing_parents else []),
             ])
         console.print("  After saving, use the step IDs below.")
     for entry in shown:
@@ -1437,6 +1458,9 @@ def _render_tree(nt: NormalizedTrace) -> None:
     # any step is lossy.
     if has_heuristic_edges(nt):
         console.print(f"[yellow]⚠ {HEURISTIC_PARENT_FIDELITY_WARNING}[/]")
+    # A span kept without its missing parent is drawn like a root unless a link gives it a cause.
+    if has_missing_parents(nt):
+        console.print(f"[yellow]⚠ {MISSING_PARENT_FIDELITY_WARNING}[/]")
 
 
 _REDACT_ERRORS = (
@@ -1448,6 +1472,11 @@ _REDACT_ERRORS_HELP = _REDACT_ERRORS + "Step names are still recorded as given."
 _REDACT_SPAN_ERRORS_HELP = _REDACT_ERRORS + (
     "Step names are still recorded: the span name as given, or the tool_name attribute of a "
     "Claude Code tool step."
+)
+_ALLOW_MISSING_PARENTS_HELP = (
+    "Read an OTLP trace in which a span names a parent span that is not in the export, instead "
+    "of refusing it: the span is kept without that parent and the trace records that a step is "
+    "missing (otlp.missing_span_parent). "
 )
 #: Printed by `ingest` without --graph: the artifact may not tell a stopped run from a finished one.
 _NO_GRAPH_NOTE = (
@@ -1619,6 +1648,11 @@ def ingest_otlp(
         help="With --out-dir: write nothing and exit 2 when any trace cannot be read.",
     ),
     redact_errors: bool = typer.Option(False, "--redact-errors", help=_REDACT_SPAN_ERRORS_HELP),
+    allow_missing_parents: bool = typer.Option(
+        False,
+        "--allow-missing-parents",
+        help=_ALLOW_MISSING_PARENTS_HELP + "A trace that declares graph.node.parent_id is still refused.",
+    ),
 ) -> None:
     """Ingest one trace of an OpenInference/OTLP span export, or all with --out-dir."""
     from tracegraph.adapters import OTLPSpanAdapter
@@ -1637,7 +1671,9 @@ def ingest_otlp(
         # read_text the whole file with no ceiling). KeyError joins the usual load
         # errors: the adapter raises it for an unknown/missing trace id.
         adapter = OTLPSpanAdapter.from_json(
-            _read_source(file), include_error_messages=not redact_errors
+            _read_source(file),
+            include_error_messages=not redact_errors,
+            allow_missing_parents=allow_missing_parents,
         )
         if out_dir is not None:
             ids = _discover_traces(adapter, what="file")
@@ -1700,6 +1736,11 @@ def analyze_command(
     baseline_trace: str = typer.Option(None, "--baseline-trace", help="Trace id in a multi-trace OTLP or Phoenix baseline; on an artifact it must be the artifact's own."),
     json_out: Path = typer.Option(None, "--json-out", help="Write deterministic body-free JSON report."),
     limit: int = typer.Option(3, "--limit", "-l", help="Failure candidates to investigate rendered in the terminal."),
+    allow_missing_parents: bool = typer.Option(
+        False,
+        "--allow-missing-parents",
+        help=_ALLOW_MISSING_PARENTS_HELP + "For OTLP input; such a trace cannot be compared with --baseline.",
+    ),
 ) -> None:
     """Automatically diagnose failures, retries, telemetry, and an optional baseline."""
     if limit <= 0:
@@ -1709,27 +1750,51 @@ def analyze_command(
         [json_out] if json_out else [],
         stdin="-" in (source, baseline),
     )
-    loaded = _load_analysis_input(source, trace)
+    loaded = _load_analysis_input(source, trace, allow_missing_parents=allow_missing_parents)
     nt = loaded.trace
     baseline_nt = (
-        _load_analysis_source(baseline, baseline_trace, option="--baseline-trace") if baseline else None
+        _load_analysis_source(
+            baseline,
+            baseline_trace,
+            option="--baseline-trace",
+            allow_missing_parents=allow_missing_parents,
+        )
+        if baseline
+        else None
     )
-    report = build_analysis(nt, baseline=baseline_nt)
+    try:
+        report = build_analysis(nt, baseline=baseline_nt)
+    except ValueError as exc:
+        # The one refusal that is a usage error: a comparison with a step known to be missing.
+        if baseline_nt is None or not (
+            has_missing_parents(nt) or has_missing_parents(baseline_nt)
+        ):
+            raise
+        raise typer.BadParameter(f"cannot compare these inputs: {exc}") from exc
     entries = _failure_entries(nt, report)
     _render_analysis(report, entries, limit=limit)
     if json_out:
         _save_report(report, json_out)
     _render_next_steps(report, entries, limit=limit, source=source,
-                       source_kind=loaded.source, json_out=json_out)
+                       source_kind=loaded.source, json_out=json_out,
+                       allow_missing_parents=loaded.source == "otlp" and has_missing_parents(nt))
 
 
 _CHECK_EXIT = {"PASS": 0, "FAIL": 1, "INSUFFICIENT_EVIDENCE": 3}
 _CHECK_STYLE = {"PASS": "green", "FAIL": "bold red", "INSUFFICIENT_EVIDENCE": "yellow"}
 
 
-def _check_input(source: str, trace_id: str | None, option: str) -> NormalizedTrace:
+def _check_input(
+    source: str, trace_id: str | None, option: str, *, allow_missing_parents: bool = False
+) -> NormalizedTrace:
     # NaN/Infinity are not JSON; a gate must not pass a file a strict parser would reject.
-    return _load_analysis_input(source, trace_id, strict_json=True, option=option).trace
+    return _load_analysis_input(
+        source,
+        trace_id,
+        strict_json=True,
+        option=option,
+        allow_missing_parents=allow_missing_parents,
+    ).trace
 
 
 def _render_check(report: regression_check.CheckReport, *, limit: int) -> None:
@@ -1759,6 +1824,11 @@ def check_command(
     baseline_trace: str = typer.Option(None, "--baseline-trace", help="Trace id in a multi-trace baseline input; on an artifact it must be the artifact's own."),
     json_out: Path = typer.Option(None, "--json-out", help="Write the versioned check report (tracegraph.check v1)."),
     limit: int = typer.Option(5, "--limit", "-l", help="Evidence items rendered per rule."),
+    allow_missing_parents: bool = typer.Option(
+        False,
+        "--allow-missing-parents",
+        help=_ALLOW_MISSING_PARENTS_HELP + "For OTLP input; rules a missing step could change give INSUFFICIENT_EVIDENCE.",
+    ),
 ) -> None:
     """Check a run against an explicit baseline with explicit rules.
 
@@ -1785,8 +1855,12 @@ def check_command(
         # Resolving a path can fail on its own (a symlink loop, a name too long to stat); that
         # is a usage error, not a crash a gate would read as FAIL.
         raise typer.BadParameter(f"cannot resolve a path: {_load_reason(exc)}") from exc
-    current_nt = _check_input(current, trace, "--trace")
-    baseline_nt = _check_input(baseline, baseline_trace, "--baseline-trace")
+    current_nt = _check_input(
+        current, trace, "--trace", allow_missing_parents=allow_missing_parents
+    )
+    baseline_nt = _check_input(
+        baseline, baseline_trace, "--baseline-trace", allow_missing_parents=allow_missing_parents
+    )
     try:
         report = regression_check.evaluate(current_nt, baseline_nt, specs)
     except ValueError as exc:
@@ -1939,6 +2013,7 @@ def explain(
         trace = store.trace()
         steps = trace.steps_by_id()
         heuristic = has_heuristic_edges(trace)
+        missing_parents = has_missing_parents(trace)
         # An exact full-id match always wins — even when that id is also a *suffix* of a longer
         # namespaced id (e.g. "abc" vs "ns:abc"). Only fall back to suffix matching when the
         # input isn't itself a full step id, so a valid id is never rejected as "ambiguous".
@@ -1959,7 +2034,12 @@ def explain(
     console.print(f"[bold]{escape(target.name or target.kind.value)}[/] (step {target.seq}) "
                   f"\\[{target.status.value}] {escape(target.error_msg or '')}")
     if not result.chain:
-        console.print("[dim]no causes (this is a root step)[/]")
+        # With a parent span missing somewhere, a step without causes need not be a root.
+        console.print(
+            "[dim]no recorded causes[/]"
+            if missing_parents
+            else "[dim]no causes (this is a root step)[/]"
+        )
     for s in result.chain:
         flag = " [yellow]⚠ projection-lossy[/]" if s.projection_lossy else ""
         console.print(f"  ← {escape(s.name or s.kind.value)} (step {s.seq}){flag}")
@@ -1972,6 +2052,9 @@ def explain(
         )
     if heuristic and result.chain:
         console.print(f"\n[yellow]⚠ {HEURISTIC_PARENT_FIDELITY_WARNING}[/]")
+    # Whatever the chain holds: a missing parent can cut it short as well as empty it.
+    if missing_parents:
+        console.print(f"\n[yellow]⚠ {MISSING_PARENT_FIDELITY_WARNING}[/]")
 
 
 @app.command()
@@ -2095,8 +2178,13 @@ def query(
                 # the rest of the match is by construction part of its causal chain, but
                 # explain() surfaces every cause including ones the pattern didn't constrain.
                 result = explain_chain(store, m.step_ids[-1], steps=steps_map)
+                missing_parents = has_missing_parents(traces_by_id[m.trace_id])
                 if not result.chain:
-                    console.print("    [dim]← (no causes — matched effect is a root step)[/]")
+                    console.print(
+                        "    [dim]← (no recorded causes)[/]"
+                        if missing_parents
+                        else "    [dim]← (no causes — matched effect is a root step)[/]"
+                    )
                 for s in result.chain:
                     flag = " [yellow]⚠ projection-lossy[/]" if s.projection_lossy else ""
                     # Same fallback label as `tracegraph explain` and the tree renderers.
@@ -2117,6 +2205,8 @@ def query(
                 heuristic = has_heuristic_edges(traces_by_id[m.trace_id])
                 if heuristic and result.chain:
                     console.print(f"    [yellow]⚠ {HEURISTIC_PARENT_FIDELITY_WARNING}[/]")
+                if missing_parents:
+                    console.print(f"    [yellow]⚠ {MISSING_PARENT_FIDELITY_WARNING}[/]")
 
         n_traces = len({m.trace_id for m in matches})
         suffix = f" — truncated from {total}" if truncated else ""

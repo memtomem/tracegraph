@@ -9,11 +9,13 @@ from tracegraph._atomic_write import write_text_atomic
 from tracegraph.analysis.diagnose import (
     HEURISTIC_PARENT_FIDELITY_WARNING,
     INCIDENT_FIDELITY_WARNING,
+    MISSING_PARENT_FIDELITY_WARNING,
     LANGGRAPH_FIDELITY_WARNING,
     LINKS_PRESERVED_FIDELITY_WARNING,
     PARENT_ONLY_FIDELITY_WARNING,
     TRACE_STATUS_SCOPE,
     has_heuristic_edges,
+    has_missing_parents,
     pattern_findings,
     recorded_task_markers,
 )
@@ -212,6 +214,8 @@ def build_incident_memo(
         disclosures.append(LINKS_PRESERVED_FIDELITY_WARNING)
     if has_heuristic_edges(nt):
         disclosures.append(HEURISTIC_PARENT_FIDELITY_WARNING)
+    if has_missing_parents(nt):
+        disclosures.append(MISSING_PARENT_FIDELITY_WARNING)
 
     lines.append("## Fidelity Disclosures")
     for d in disclosures:
