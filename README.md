@@ -104,6 +104,7 @@ Frequently-used options, beyond `--out` / `--json-out`:
 | option | commands | effect |
 |---|---|---|
 | `--trace`, `-t` | `ingest-otlp`, `ingest-phoenix`, `analyze`, `check` | Pick one trace out of a multi-trace export. For `analyze`, `check` and `ingest-phoenix` on an artifact, it must name the artifact's own trace (exit 2 otherwise). |
+| `--out-dir` | `ingest-otlp` | Ingest every trace of an export into a directory, one artifact each. Files of the same name are replaced. A trace that cannot be read is reported and left out. |
 | `--error-channel` | `ingest` | LangGraph state channel that signals a step error (default `error`). |
 | `--baseline` | `analyze`, `check`, `phoenix diagnose` | Compare against a known-good run: a file for `analyze` and `check`, a Phoenix trace id for `phoenix diagnose`. |
 | `--baseline-trace` | `analyze`, `check` | Pick the baseline's trace out of a multi-trace file. On an artifact baseline, it must name its own trace (exit 2 otherwise). |
@@ -112,6 +113,7 @@ Frequently-used options, beyond `--out` / `--json-out`:
 | `--structure` | `diff` | Compare topology only, ignoring labels. |
 | `--backend` | `query` | Use the optional LadybugDB Cypher accelerator instead of the pure-Python matcher. |
 | `--strict` | `query`, `summarize`, `export-review-candidates` | Fail with exit 2 when a directory holds a `*.json` file that is not a valid artifact, instead of skipping it with a warning. With `summarize` and `export-review-candidates`, also fail when a directory holds the `--out` file under another name in another directory (a hardlink), instead of leaving it out with a warning. Use it in CI gates, where a skipped corrupt run would otherwise read as "no match". |
+| `--strict` | `ingest-otlp --out-dir` | Write nothing and exit 2 when any trace of the export cannot be read. |
 | `--rule` | `check` | Rule to evaluate, repeatable; there is no default rule set. |
 
 ### Regression check
@@ -395,6 +397,20 @@ calls the feature beta. `ingest-otlp` and `analyze` read those spans as they are
 | `claude_code.tool.blocked_on_user` | `CHAIN` | span name | |
 | `claude_code.tool.execution` | `TOOL` | its `tool_name` attribute | |
 
+Each prompt is a trace of its own, so an export usually holds many. Read them all at once:
+
+```bash
+tracegraph ingest-otlp --file claude-code.otlp.jsonl --out-dir runs/
+tracegraph query tool-failure runs/
+```
+
+A prompt still running has not sent its root span, so its trace is usually reported as
+unreadable and left out. Run the command again later: it adds what is new and replaces the
+files already there. For the same reason `--strict` tends to fail on a file still being written.
+A trace that can no longer be read keeps its earlier artifact, which `query` still reads and
+the command points out. Use a new directory when you start passing `--redact-errors`: an
+artifact kept from before still holds its error text.
+
 A span is read this way when it has one of these names, a `span.type` attribute sent as text
 and equal to the name without `claude_code.`, and no `openinference.span.kind`. That is a
 convention, read the way `openinference.span.kind` is: tracegraph does not check which program
@@ -587,7 +603,9 @@ the portable JSON artifact remains authoritative and can rebuild the cache.
 
 Implicit ingest filenames keep short portable identifiers as `<id>.json`; other IDs use
 `trace-<sha256>.json`. Existing default outputs cause exit 2; use `--out` to explicitly
-replace a file. Outputs cannot alias an input or another output. Completed artifacts
+replace a file. `ingest-otlp --out-dir` replaces files of the same name, as `--out` does, and
+removes none, so give it a directory of its own: a second file holding the same trace under
+another name makes `query` and `summarize` refuse the directory. Outputs cannot alias an input or another output. Completed artifacts
 are published atomically. SQLite ingest uses a read-only connection and a private backup
 with a 30-second deadline, preserving source data, schema, and journal mode. Live WAL
 readers can still participate in SQLite's WAL/shared-memory coordination.

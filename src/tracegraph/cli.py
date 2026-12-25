@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import traceback
+from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
@@ -31,6 +32,7 @@ from rich.markup import escape
 from rich.tree import Tree
 
 from tracegraph import artifact
+from tracegraph._atomic_write import write_text_atomic
 from tracegraph.input_validation import loads as load_json
 from tracegraph.analysis import PRESETS
 from tracegraph.analysis import check as regression_check
@@ -333,16 +335,21 @@ def _parse_analysis_text(text: str, *, strict: bool = False) -> tuple[str, Any]:
     return _route([payload], root=True, container=None), payload
 
 
-def _select_trace(adapter: Any, trace_id: str | None, *, what: str) -> str:
-    if trace_id is not None:
-        return trace_id
+def _discover_traces(adapter: Any, *, what: str) -> list[str]:
     ids = adapter.discover()
     if not ids:
         raise ValueError(f"{what} holds no traces: it contains no spans with a trace id")
+    return ids
+
+
+def _select_trace(
+    adapter: Any, trace_id: str | None, *, what: str, advice: str = "pass --trace"
+) -> str:
+    if trace_id is not None:
+        return trace_id
+    ids = _discover_traces(adapter, what=what)
     if len(ids) != 1:
-        raise ValueError(
-            f"{what} holds {len(ids)} traces; pass --trace. Found: {', '.join(ids) or 'none'}"
-        )
+        raise ValueError(f"{what} holds {len(ids)} traces; {advice}. Found: {', '.join(ids)}")
     return ids[0]
 
 
@@ -1500,16 +1507,122 @@ def ingest(
         err_console.print(f"[yellow]note:[/] {escape(_NO_GRAPH_NOTE)}")
 
 
+def _print_diagnostic(text: str) -> None:
+    """One stderr line, literal: ids and reasons can hold Rich markup from the producer."""
+    err_console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+
+def _ingest_every_trace(
+    adapter: Any, ids: list[str], source: str, out_dir: Path, *, strict: bool
+) -> None:
+    """Write one artifact per trace of an export, reading all of them before writing any.
+
+    A trace that cannot be read is reported and the others go on. Everything that can refuse
+    the whole run (``strict``, two traces sharing a file name, an output that is the input) is
+    checked before the first write; only a failing write can stop it half way.
+    """
+    owners: dict[str, str] = {}
+    for tid in ids:
+        # Distinct ids can share a name: "AB" and "ab" where case is ignored, or an id spelled
+        # like the hashed name of another. Readable or not, neither may touch the other's file.
+        first = owners.setdefault(artifact.default_path(tid).name.casefold(), tid)
+        if first != tid:
+            raise typer.BadParameter(
+                f"traces {_argument_text(first)} and {_argument_text(tid)} would share one file "
+                "name; nothing was written. Ingest them one at a time with --trace and --out"
+            )
+
+    artifacts: list[tuple[Path, str]] = []
+    refused: list[tuple[str, str]] = []
+    warnings: Counter[str] = Counter()
+    for tid in ids:
+        try:
+            raw = adapter.ingest(tid)
+            text = artifact.checked_dumps(normalize(raw))
+        except ValueError as exc:  # the id came from the adapter, so a KeyError is a bug
+            refused.append((tid, _load_reason(exc)))
+            continue
+        warnings.update(raw.ingest_warnings)
+        artifacts.append((out_dir / artifact.default_path(tid), text))
+
+    for warning, count in warnings.items():
+        _print_diagnostic(f"warning: in {count} trace(s): {warning}")
+    if refused:
+        _print_diagnostic(f"warning: {len(refused)} of {len(ids)} trace(s) could not be read:")
+    for tid, reason in refused:
+        name = artifact.default_path(tid).name
+        _print_diagnostic(
+            f"  {_argument_text(tid)}: {reason}"
+            + (f" ({name} is there from before this run)" if os.path.lexists(out_dir / name) else "")
+        )
+    if not artifacts:
+        raise typer.BadParameter("no trace in the export could be read; nothing was written")
+    if strict and refused:
+        raise typer.BadParameter(
+            f"--strict: {len(refused)} trace(s) could not be read (listed above); nothing was "
+            "written. Drop --strict to ingest the others"
+        )
+    try:
+        # Before the checks below, so that they see the directory the writes will.
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise typer.BadParameter(
+            f"cannot create --out-dir {out_dir}: {_load_reason(exc)}"
+        ) from exc
+    inputs = [Path(source)] if source != "-" else []
+    for target, _ in artifacts:
+        # One output per call: outputs are already distinct, and comparing them is quadratic.
+        _distinct_paths(inputs, [target], stdin=source == "-")
+
+    replaced = written = 0
+    for target, text in artifacts:
+        try:
+            existed = os.path.lexists(target)
+            write_text_atomic(target, text)
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(
+                f"cannot save artifact {target}: {_load_reason(exc)} (at least {written} of "
+                f"{len(artifacts)} were written)"
+            ) from exc
+        written += 1
+        replaced += existed
+    console.print(
+        f"[green]ingested {written} of {len(ids)} traces[/] "
+        f"({written - replaced} new, {replaced} replaced) → {escape(str(out_dir))}"
+    )
+
+
 @app.command(name="ingest-otlp")
 def ingest_otlp(
     file: str = typer.Option(..., "--file", "-f", help="OTLP JSON/JSONL span export (resourceSpans), or '-' for stdin."),
     trace: str = typer.Option(None, "--trace", "-t", help="traceId to ingest (default: the file's only trace)."),
     out: Path = typer.Option(None, "--out", "-o", help="Artifact path (default <traceId>.json)."),
+    out_dir: str = typer.Option(
+        None,
+        "--out-dir",
+        metavar="DIRECTORY",
+        help="Ingest every trace of the export into this directory, one artifact each, replacing "
+        "files of the same name. A trace that cannot be read is reported and left out.",
+    ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="With --out-dir: write nothing and exit 2 when any trace cannot be read.",
+    ),
     redact_errors: bool = typer.Option(False, "--redact-errors", help=_REDACT_SPAN_ERRORS_HELP),
 ) -> None:
-    """Ingest one trace from an OpenInference/OTLP span export into a portable artifact."""
+    """Ingest one trace of an OpenInference/OTLP span export, or all with --out-dir."""
     from tracegraph.adapters import OTLPSpanAdapter
 
+    if out_dir is not None and (trace is not None or out is not None):
+        raise typer.BadParameter("--out-dir ingests every trace; it takes neither --trace nor --out")
+    if strict and out_dir is None:
+        raise typer.BadParameter("--strict needs --out-dir")
+    if out_dir is not None:
+        # As a Path, "" (an unset shell variable) would be the working directory, whose
+        # package.json a trace id could name.
+        if not out_dir:
+            raise typer.BadParameter("--out-dir is empty; name a directory ('.' for this one)")
     try:
         # Bounded read through the common size-limited boundary (from_file would
         # read_text the whole file with no ceiling). KeyError joins the usual load
@@ -1517,10 +1630,21 @@ def ingest_otlp(
         adapter = OTLPSpanAdapter.from_json(
             _read_source(file), include_error_messages=not redact_errors
         )
-        trace = _select_trace(adapter, trace, what="file")
-        nt = _normalize_read(adapter.ingest(trace))
+        if out_dir is not None:
+            ids = _discover_traces(adapter, what="file")
+        else:
+            trace = _select_trace(
+                adapter,
+                trace,
+                what="file",
+                advice="pass --trace, or --out-dir to ingest every trace",
+            )
+            nt = _normalize_read(adapter.ingest(trace))
     except (*_LOAD_ERRORS, KeyError) as exc:
         raise typer.BadParameter(f"cannot ingest OTLP export {file}: {_load_reason(exc)}") from exc
+    if out_dir is not None:
+        _ingest_every_trace(adapter, ids, file, Path(out_dir), strict=strict)
+        return
     target = out or artifact.default_path(trace)
     _distinct_paths([Path(file)] if file != "-" else [], [target], stdin=file == "-")
     _save_ingested(nt, target, explicit=out is not None)

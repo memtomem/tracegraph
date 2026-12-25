@@ -8,6 +8,17 @@ explicitly.
 
 ## Unreleased
 
+### Added
+
+- **`ingest-otlp --out-dir DIR` ingests every trace of an export**, one artifact each, reading
+  the file once. A trace that cannot be read is reported on stderr with its reason and the
+  others are written; `--strict` writes nothing and exits 2 instead. Files of the same name are
+  replaced, as with `--out`, so the command can be repeated on an export that is still growing.
+  Two traces that would share a file name, or an output that is the input, are refused before
+  anything is written. Repeated warnings are printed once with the number of traces. Each
+  artifact is byte-identical to the one `--trace` writes. Without the option nothing changes
+  except the error for an export of several traces, which now names it.
+
 ### Changed
 
 - **`analyze` lists a failed Claude Code request once.** Claude Code marks the interaction
