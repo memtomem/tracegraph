@@ -430,9 +430,19 @@ unreadable. OpenInference values are parsed as leniently as on any other span.
 
 These telemetry attributes are what Claude Code 2.1.354 was observed to send. Its guide lists
 `cost_usd` for the request event rather than the span, a failed request carried none of the
-three, and in the requests measured the input count included cached tokens. As with any trace
-whose telemetry sits on some steps only, `analyze --baseline` reports the totals but withholds
-their deltas.
+three, and in the requests measured the input count included cached tokens.
+
+`analyze --baseline` gives a token or cost delta when every step of both traces carries the
+value, or when both traces carry usage on model-call steps only (`LLM`, `EMBEDDING`,
+`RERANKER`) and every one of those steps carries the value. Claude Code traces are the second
+case, so a failed request without counts withholds their deltas. The second case also does not
+apply, to tokens or to cost, when a step of another kind carries any count, cost or currency,
+or when usage elsewhere could be hidden: a step whose kind was not read or is `UNKNOWN`, a step
+that may be missing, a dropped count, component cost or currency, or an artifact with no
+capture record. A delta that only the second case allows comes with a warning that says how
+many steps each side compared. It is a difference of the recorded values: usage that one step repeats from another is counted twice,
+and a model call with no step of its own is not seen. In both cases a cost delta also needs the
+same known currency on both sides and an exact difference.
 
 Claude Code records a failed tool call on the execution span and leaves the call span
 (`claude_code.tool`) unset. That is why the execution span is the `TOOL` step: `tool-failure`,
