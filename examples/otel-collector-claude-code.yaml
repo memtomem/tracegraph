@@ -1,0 +1,47 @@
+# Collect Claude Code traces for tracegraph, without the account data every span carries.
+# Steps: docs/claude-code-quick-start.md.
+#
+# For Claude Code only. Spans of any other producer lose attributes tracegraph reads.
+receivers:
+  otlp:
+    protocols:
+      http:
+        # Inside the container. Publish the port on 127.0.0.1 only.
+        endpoint: 0.0.0.0:4318
+
+processors:
+  transform/claude-code:
+    error_mode: propagate
+    trace_statements:
+      - context: span
+        statements:
+          # An error class for a tool call, an API error sentence for a request. To drop the
+          # text as well, enable the next line: a failed step is still a failed step, but its
+          # message is unknown, so the `timeout` preset cannot be judged.
+          # - set(status.message, "")
+          - keep_keys(resource.attributes, [])
+          - >-
+            keep_keys(attributes, [
+              "span.type",
+              "tool_name",
+              "gen_ai.usage.input_tokens",
+              "gen_ai.usage.output_tokens",
+              "cost_usd"
+            ])
+      - context: spanevent
+        statements:
+          # An exception event can be the only record of a failure. Its message is dropped.
+          - keep_keys(attributes, ["exception.type"])
+
+exporters:
+  file/tracegraph:
+    path: /out/claude-code.otlp.jsonl
+    format: json
+    append: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [transform/claude-code]
+      exporters: [file/tracegraph]
