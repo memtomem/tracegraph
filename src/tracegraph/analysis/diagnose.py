@@ -48,6 +48,9 @@ REPORT_SCHEMA_VERSION = 2
 #: The step kinds whose own work is a model call, so a token count or a cost belongs on them.
 _MODEL_CALL_KINDS = (StepKind.LLM, StepKind.EMBEDDING, StepKind.RERANKER)
 _SUMMED_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens", "total_cost")
+#: Token totals outside this are withheld. Python refuses to write out an integer past a digit
+#: limit, so counts that each load can have a sum, or a delta, that the report cannot hold.
+_INT64 = range(-(2**63), 2**63)
 _USAGE_FIELDS = (*_SUMMED_FIELDS, "prompt_cost", "completion_cost", "cost_currency")
 #: Gaps under which a trace cannot be shown to carry usage on model-call steps only. For the
 #: unreadable values the adapter drops the value and the gap does not say which step sent it.
@@ -483,7 +486,20 @@ def _metrics_with_notes(nt: NormalizedTrace) -> tuple[MetricSummary, list[str], 
             for item in evidence_items
             if getattr(item, field) is not None
         ]
-        return sum(values) if values else None
+        if not values:
+            return None
+        total = sum(values)
+        if total not in _INT64:
+            notes.append(
+                f"{field} unavailable: the sum of the reported counts does not fit in a "
+                "signed 64-bit integer."
+            )
+            return None
+        return total
+
+    tokens = {
+        field: total_int(field) for field in ("prompt_tokens", "completion_tokens", "total_tokens")
+    }
 
     costs: list[Decimal] = []
     cost_currencies: set[str] = set()
@@ -545,8 +561,8 @@ def _metrics_with_notes(nt: NormalizedTrace) -> tuple[MetricSummary, list[str], 
             )
     complete = {
         field
-        for field in ("prompt_tokens", "completion_tokens", "total_tokens")
-        if nt.steps and all(s.evidence and getattr(s.evidence, field) is not None for s in nt.steps)
+        for field, total in tokens.items()
+        if total is not None and all(s.evidence and getattr(s.evidence, field) is not None for s in nt.steps)
     }
     if duration_complete:
         complete.add("wall_duration_ms")
@@ -566,9 +582,7 @@ def _metrics_with_notes(nt: NormalizedTrace) -> tuple[MetricSummary, list[str], 
     evaluations.sort(key=lambda item: (item.step_id, item.name, item.label or ""))
     return MetricSummary(
         wall_duration_ms=wall,
-        prompt_tokens=total_int("prompt_tokens"),
-        completion_tokens=total_int("completion_tokens"),
-        total_tokens=total_int("total_tokens"),
+        **tokens,
         total_cost=None if total_cost is None else format(total_cost, "f"),
         cost_currency=(
             next(iter(cost_currencies))
