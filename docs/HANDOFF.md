@@ -29,7 +29,7 @@
 
 | PR | merge | 내용 |
 | --- | --- | --- |
-| #220 | `fce1bb6` | #217: `analyze` 터미널 출력이 Claude Code 모델 요청 실패와, 그 때문에 함께 실패로 표시된 interaction을 한 항목으로 묶는다. interaction 바로 안의 실패한 요청이 하나뿐이고 포함 관계 말고 기록된 원인이 없으며 interaction에 자체 오류 메시지가 없을 때만이다. JSON report와 실패 분류는 그대로다 |
+| #220 | `fce1bb6` | #217: `analyze` 터미널 출력이 조건이 맞으면 실패한 Claude Code 모델 요청과, 그 요청을 감싸며 함께 실패로 표시된 interaction을 한 항목으로 묶는다(조건은 `CHANGELOG.md`의 #217 항목). JSON report와 실패 분류는 그대로다 |
 | #221 | `d82066d` | 0.11.0 배포 기록(문서만) |
 | #226 | `6bfb136` | #224: `ingest-otlp --out-dir DIR`가 export를 한 번 읽어 trace마다 artifact 하나를 쓴다. 못 읽는 trace는 stderr에 이유를 적고 나머지를 쓴다. `--strict`에서는 못 읽는 trace가 하나라도 있으면 아무것도 쓰지 않고 exit 2 |
 | #227 | `5c84891` | #225: OTLP JSON Lines를 CR·LF에서만 나눈다. 문자열 안의 U+2028·U+2029·U+0085 때문에 파일 전체를 거부하던 문제다(#223은 중복으로 닫음) |
