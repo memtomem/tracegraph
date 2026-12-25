@@ -383,7 +383,9 @@ uv run tracegraph ingest-otlp --file otlp_trace.json --out-dir runs/
 trace마다 파일 하나를 쓰고, 같은 이름의 파일은 `--out`처럼 교체하며, 지우는 파일은 없습니다. 읽을 수 없는 trace는
 id와 이유를 stderr에 알리고 나머지를 계속합니다. `--strict`를 붙이면 하나라도 읽을 수 없을 때 아무것도 쓰지 않고
 exit 2로 끝납니다. 아직 실행 중인 trace는 root span이 도착하지 않아 대개 읽을 수 없으므로, 나중에 같은 명령을 다시
-실행하세요. 같은 trace를 담은 파일이 다른 이름으로 함께 있으면 `query`와 `summarize`가 그 디렉터리를 거부합니다.
+실행하세요. 전에 읽혔다가 이번에 읽을 수 없게 된 trace의 이전 artifact는 남고 `query`가 계속 읽으며, 명령이 이를 알려 줍니다.
+`--redact-errors`를 새로 붙일 때는 새 디렉터리를 쓰세요. 남아 있던 artifact에는 오류 문자열이 그대로 있습니다.
+같은 trace를 담은 파일이 다른 이름으로 함께 있으면 `query`와 `summarize`가 그 디렉터리를 거부합니다.
 
 저장소의 샘플 OTLP 파일은 다음 명령으로 만들 수 있습니다.
 

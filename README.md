@@ -407,6 +407,9 @@ tracegraph query tool-failure runs/
 A prompt still running has not sent its root span, so its trace is usually reported as
 unreadable and left out. Run the command again later: it adds what is new and replaces the
 files already there. For the same reason `--strict` tends to fail on a file still being written.
+A trace that can no longer be read keeps its earlier artifact, which `query` still reads and
+the command points out. Use a new directory when you start passing `--redact-errors`: an
+artifact kept from before still holds its error text.
 
 A span is read this way when it has one of these names, a `span.type` attribute sent as text
 and equal to the name without `claude_code.`, and no `openinference.span.kind`. That is a

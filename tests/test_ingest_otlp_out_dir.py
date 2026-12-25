@@ -259,6 +259,25 @@ def test_a_directory_spelled_through_a_file_is_refused(tmp_path):
     assert (tmp_path / "a.json").read_text() == "mine"
 
 
+@pytest.mark.parametrize("stage", ["normalize", "checked_dumps"])
+def test_a_trace_refused_after_the_adapter_does_not_stop_the_others(tmp_path, monkeypatch, stage):
+    owner = cli if stage == "normalize" else artifact
+    real = getattr(owner, stage)
+
+    def refuse_b(value):
+        if value.trace.trace_id == "b":
+            raise ValueError("not representable")
+        return real(value)
+
+    monkeypatch.setattr(owner, stage, refuse_b)
+    export = _write(tmp_path / "e", _good("a"), _good("b"), _good("c"))
+    res = _run("-f", export, "--out-dir", tmp_path / "runs", "--strict")
+    assert res.exit_code == 2 and not (tmp_path / "runs").exists()
+    res = _run("-f", export, "--out-dir", tmp_path / "runs")
+    assert res.exit_code == 0 and '  "b": not representable' in res.stderr, res.output
+    assert set(_files(tmp_path / "runs")) == {"a.json", "c.json"}
+
+
 @pytest.mark.parametrize("bug", [KeyError("bug"), TypeError("bug")])
 def test_a_bug_in_the_adapter_is_not_counted_as_an_unreadable_trace(tmp_path, monkeypatch, bug):
     real = OTLPSpanAdapter.ingest
@@ -303,4 +322,8 @@ def test_the_directory_is_read_by_the_commands_that_take_one(tmp_path):
     assert _run("-f", export, "--out-dir", out).exit_code == 0
     for command in (["validate"], ["query", "tool-failure"], ["summarize", "tool-failure"]):
         res = runner.invoke(cli.app, [*command, str(out)])
-        assert res.exit_code == 0, (command, res.output)
+        assert res.exit_code == 0 and "skipped" not in res.stderr, (command, res.output)
+        # Both files were read, not only the one that matches.
+        (out / "b.json").rename(tmp_path / "b.json")
+        assert runner.invoke(cli.app, [*command, str(out)]).stdout != res.stdout, command
+        (tmp_path / "b.json").rename(out / "b.json")

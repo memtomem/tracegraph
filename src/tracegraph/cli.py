@@ -1555,13 +1555,13 @@ def _ingest_every_trace(
             f"  {_argument_text(tid)}: {reason}"
             + (f" ({name} is there from before this run)" if os.path.lexists(out_dir / name) else "")
         )
+    if not artifacts:
+        raise typer.BadParameter("no trace in the export could be read; nothing was written")
     if strict and refused:
         raise typer.BadParameter(
             f"--strict: {len(refused)} trace(s) could not be read (listed above); nothing was "
             "written. Drop --strict to ingest the others"
         )
-    if not artifacts:
-        raise typer.BadParameter("no trace in the export could be read; nothing was written")
     try:
         # Before the checks below, so that they see the directory the writes will.
         out_dir.mkdir(parents=True, exist_ok=True)
