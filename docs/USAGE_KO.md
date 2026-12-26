@@ -532,6 +532,12 @@ span이 아니라 요청 event의 속성으로 적고 있고, 실패한 요청�
 step의 사용량을 되풀이해 보고하면 그 사용량은 두 번 세고, 자기 step이 없는 모델 호출은 보이지 않습니다. 두 경우
 모두 비용 차이는 양쪽 통화가 알려져 있고 같으며 차이를 정확히 계산할 수 있어야 나옵니다.
 
+어느 한쪽 trace에 step이 빠졌을 수 있다는 capture gap이나 이 버전이 모르는 gap이 있으면 `analyze --baseline`은 토큰·비용·시간·패턴 수의
+차이를 내지 않습니다. 빠진 step 때문에 생긴 차이일 수 있기 때문입니다. 화면에는 `unavailable`로 나오고, JSON
+보고서에서는 `metric_deltas`의 값이 모두 `null`, `pattern_count_deltas`가 빈 객체입니다. 빈 객체는 0이 아니라 알 수
+없다는 뜻입니다. 구조와 동작 변화는 기록된 step만 비교해 계속 보여 줍니다. step이 실제로 빠졌다는 뜻인
+`otlp.missing_span_parent`가 있으면 비교를 거부합니다.
+
 Claude Code는 실패한 도구 호출을 execution span에 기록하고 바깥 호출 span(`claude_code.tool`)은
 unset으로 둡니다. 그래서 execution span이 `TOOL` step이고, `tool-failure`·`summarize`·`check`는
 실패한 호출을 그 도구 이름으로 셉니다. 실패한 요청은 status가 `error`인 `LLM` step입니다. status는

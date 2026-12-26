@@ -475,6 +475,14 @@ many steps each side compared. It is a difference of the recorded values: usage 
 and a model call with no step of its own is not seen. In both cases a cost delta also needs the
 same known currency on both sides and an exact difference.
 
+When a capture gap says that a step may be missing from either trace, or is one this version does
+not know, `analyze --baseline` gives no
+token, cost, duration or pattern count difference at all: the missing step may be what differs. The
+text says "unavailable"; in the JSON report every `metric_deltas` value is `null` and
+`pattern_count_deltas` is empty, which means unknown, not zero. Topology and behavior changes are
+still listed, for the recorded steps only. `otlp.missing_span_parent`, which says that a step *is*
+missing, refuses the comparison.
+
 Claude Code records a failed tool call on the execution span and leaves the call span
 (`claude_code.tool`) unset. That is why the execution span is the `TOOL` step: `tool-failure`,
 `summarize` and `check` count the call that failed, under the tool's name. A failed request is
