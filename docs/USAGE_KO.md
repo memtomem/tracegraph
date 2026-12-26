@@ -408,7 +408,82 @@ Phoenix와 tracegraph가 같은 실행을 받으면서 span link까지 보존해
 Phoenix pipeline은 정상 관찰 데이터를 받고, tracegraph pipeline은 body allowlist를
 적용한 뒤 JSONL로 저장합니다. 이 allowlist는 OpenInference 속성만 남기고 `status.message`를
 지우므로, 이 경로를 지난 Claude Code span은 `span.type`, `tool_name`, 토큰 수, `cost_usd`를 잃고
-인식되지 않은 span처럼 읽힙니다.
+인식되지 않은 span처럼 읽힙니다. Claude Code에는 `examples/otel-collector-claude-code.yaml`을 쓰세요(아래 절).
+
+### Claude Code trace 수집하기
+
+내 컴퓨터에서 Claude Code trace를 모아 실패한 도구 호출을 찾는 순서입니다. 출력 예시와 각 단계의 이유는
+[Claude Code quick start](claude-code-quick-start.md)(영문)에 있습니다. Docker, 이 저장소의 체크아웃,
+0.11.0보다 새로운 tracegraph가 필요합니다. PyPI에 새 버전이 나오기 전에는 체크아웃에서
+`uv run tracegraph`로 실행하세요. macOS의 Docker Desktop에서 확인한 절차입니다.
+
+**1. Collector를 켭니다.** Claude Code가 보내는 모든 span에는 이메일 주소와 계정·조직·세션 id가 들어
+있습니다. 이 설정은 그것을 디스크에 쓰기 전에 버리고 tracegraph가 읽는 속성만 남깁니다. 저장소 루트에서
+실행합니다.
+
+```bash
+export TRACES="$HOME/claude-code-traces/first"
+mkdir -p -m 700 "$HOME/claude-code-traces" && mkdir -m 700 "$TRACES"
+docker run -d --rm --name claude-code-traces \
+  --user "$(id -u):$(id -g)" \
+  -p 127.0.0.1:4318:4318 \
+  -v "$PWD/examples/otel-collector-claude-code.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+  -v "$TRACES:/out" \
+  otel/opentelemetry-collector-contrib:0.167.0
+```
+
+디렉터리를 먼저 만드세요. Collector가 쓰는 파일은 다른 사용자도 읽을 수 있는 권한이고, 디렉터리 권한이 접근을
+막으므로 파일을 밖으로 옮기지 마세요. 이 포트는 암호를 묻지 않으므로 `127.0.0.1`을 지우지 마세요.
+
+**2. 프롬프트 하나를 보냅니다.** 일부러 실패하는 명령을 하나 넣었습니다.
+
+```bash
+cat > "$TRACES/telemetry.json" <<'JSON'
+{
+  "env": {
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
+    "OTEL_TRACES_EXPORTER": "otlp",
+    "OTEL_METRICS_EXPORTER": "none",
+    "OTEL_LOGS_EXPORTER": "none",
+    "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:4318/v1/traces"
+  }
+}
+JSON
+env -u TRACEPARENT -u TRACESTATE \
+  claude -p "Run exactly these two Bash commands, one after the other, each once: sh -c 'exit 3' and then echo done. Then stop." \
+  --allowedTools Bash --settings "$TRACES/telemetry.json" < /dev/null
+```
+
+**3. 읽습니다.** `query`가 실패한 도구와 trace id를 알려 줍니다. `no matches`와 exit 1은 실패한 도구 호출을
+찾지 못했다는 뜻입니다. 그 id로 `analyze`를 실행하면 보고서 마지막 줄에 복사해 쓸 `explain` 명령이 나옵니다.
+
+```bash
+tracegraph ingest-otlp --file "$TRACES/claude-code.otlp.jsonl" --out-dir "$TRACES/runs"
+tracegraph query tool-failure "$TRACES/runs"
+tracegraph analyze "$TRACES/runs/<trace-id>.json"
+```
+
+**4. 모든 세션에서 모으려면** `telemetry.json`의 키를 `~/.claude/settings.json`의 `env`에 합칩니다. 이 설정을
+읽는 모든 세션에 적용되며, 이미 열려 있는 세션은 다시 시작해야 합니다. 새로 쌓인 것을 보려면 `ingest-otlp`를
+다시 실행합니다. 한 컴퓨터에서 하루 프롬프트 885개가 12 MB였고, `ingest-otlp`는 256 MiB를 넘는 파일을
+거부합니다. 새 파일로 시작하려면 Collector를 멈추고 `TRACES`를 **새 디렉터리**로 바꿔 1번을 다시 실행하세요.
+파일 이름만 바꾸고 같은 디렉터리에서 다시 켜면, Docker Desktop에서 Collector가 이름을 바꾼 옛 파일에 계속 쓰는
+것이 관측됐습니다. 재부팅하면 Collector는 저절로 켜지지 않으며, 꺼져 있는 동안의 span은 사라지고,
+그 포트를 연 다른 프로그램이 있으면 거르지 않은 span을 받습니다. 더 모으지 않을 때는 6번을 따르세요.
+
+**5. 디스크에 남는 것**은 span 이름, id, 시각, 상태와 오류 문자열, 도구 이름, 토큰 수, 비용입니다. 확인한 파일에는
+프롬프트, 명령, 도구 출력이 없었습니다. `--redact-errors`는 artifact에서만 오류 문자열을 빼고 Collector 파일은
+바꾸지 않습니다. MCP 도구 이름에는 서버 이름이 들어 있으니 보고서를 공유하기 전에 확인하세요.
+
+**6. 그만둘 때는 이 순서로 합니다.** Collector를 먼저 끄면 세션들이 거르지 않은 span을 그 포트로 계속 보내고,
+다음에 그 포트를 여는 프로그램이 받게 됩니다.
+
+1. `~/.claude/settings.json`의 `env`에 추가했던 키를 지웁니다.
+2. 열려 있는 세션을 다시 시작합니다.
+3. `docker stop claude-code-traces`
+4. 필요 없어지면 `~/claude-code-traces` 아래에 만든 디렉터리를 지웁니다. artifact도 그 안에 있습니다.
 
 ### Claude Code trace 읽기
 

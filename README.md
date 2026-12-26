@@ -251,7 +251,9 @@ For link-preserving analysis, use the optional Collector fan-out example at
 It sends the normal stream to Phoenix and an allowlisted JSONL copy to tracegraph. That
 allowlist keeps OpenInference attributes only and clears `status.message`, so Claude Code
 spans sent through it lose `span.type`, `tool_name`, their token counts and `cost_usd`, and
-are read like any unrecognized span (see [Claude Code traces](#claude-code-traces)). Then run:
+are read like any unrecognized span. For Claude Code use
+[`examples/otel-collector-claude-code.yaml`](examples/otel-collector-claude-code.yaml) instead
+(see [Claude Code traces](#claude-code-traces)). Then run:
 
 ```bash
 tracegraph analyze /tmp/tracegraph-otlp.jsonl --trace <trace-id>             # diagnose in memory
@@ -389,6 +391,9 @@ but stores dispositions in a separate exact-report-digest-bound sidecar. Toolgra
 result, blast radius, preflight result, or graph state.
 
 ## Claude Code traces
+
+To collect them, follow the [Claude Code quick start](docs/claude-code-quick-start.md).
+This section is the reference for how they are read.
 
 Claude Code can export its own traces over OTLP; its
 [monitoring guide](https://code.claude.com/docs/en/monitoring-usage) documents the spans and
