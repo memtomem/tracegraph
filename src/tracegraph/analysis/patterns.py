@@ -265,6 +265,32 @@ def iter_matches(
     return _iter_forward(index, pattern)
 
 
+def has_match(nt: NormalizedTrace, pattern: PathPattern, *, index: TraceIndex) -> bool:
+    """Whether :func:`iter_matches` would yield anything.
+
+    For two steps an unbounded gap apart with no back-reference, one pass answers it: the
+    longest causal distance from any step that matches the first. Listing the pairs walks back
+    from every endpoint, which is quadratic when none of them has a partner.
+    """
+    preds = pattern.steps
+    if len(preds) != 2 or preds[1].same_name_as is not None or preds[1].gap is None or preds[1].gap[1] is not None:
+        return next(iter_matches(nt, pattern, index=index), None) is not None
+    steps, children = index
+    longest: dict[str, int] = {}
+    # A cause's seq precedes its effect's, so a step's distance is final when it is reached.
+    for sid in sorted(steps, key=lambda sid: steps[sid].seq):
+        dist = longest.get(sid)
+        if dist is not None and dist >= preds[1].gap[0] and preds[1].matches(steps[sid]):
+            return True
+        if dist is None:
+            if not preds[0].matches(steps[sid]):
+                continue
+            dist = 0
+        for effect in children.get(sid, []):
+            longest[effect] = max(longest.get(effect, 0), dist + 1)
+    return False
+
+
 def _row_key(steps: dict[str, Step]) -> Callable[[list[str]], tuple[tuple[int, str], ...]]:
     """The match order: ``(seq, step_id)`` per column, compared column by column."""
     return lambda row: tuple((steps[sid].seq, sid) for sid in row)
