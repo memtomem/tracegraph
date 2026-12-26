@@ -75,8 +75,10 @@
    실패 수" 표보다 더 알려 준 것이 없었다. 명령 종류와 이후 성공 여부를 더하는 후보는 기각했다.
    2026-12-25에 완결된 trace 1,070개로 재니 같은 명령(첫 단어 기준)이 나중에 성공한 비율이 실패한 호출 92건 뒤 51.1%, 성공한 Bash
    호출 6,097건 뒤 51.4%로 같았고, 실패가 가장 많은 `cd`의 실패율(1.4%)도 전체(1.5%)와 비슷했다.
-4. **`orjson` Dependabot 경고 3건(2026-12-25, critical·high·medium).** 수정 버전이 아직 없다. tracegraph 코드는 쓰지 않고, 0.11.0을 새로
-   설치한 환경에도 없다. lock에는 `langgraph-sdk`와 `langsmith`를 거쳐 3.11.9가 들어 있다. 수정판이 나오면 #202처럼 lock만 갱신한다.
+4. **`orjson` Dependabot 경고 3건(critical·high·medium)은 lock에서 `orjson`을 빼서 고쳤다(2026-12-26).** `orjson`에는 3.13.0까지 수정 버전이
+   없다. `langsmith` 0.18.3, `langgraph-sdk` 0.4.17, `langgraph-checkpoint-sqlite` 3.2.0이 대신 쓰는 포크 `meteorjson` 3.13.0(Trail of Bits)은 세 건을
+   고쳤다. `langsmith`를 0.8.x에 두던 #118의 결정은 여기서 끝난다. `langsmith`는 0.16.11에서 `orjson`을 `meteorjson`으로 바꿨다. tracegraph 코드는 둘 다 쓰지 않고,
+   0.11.0을 새로 설치하면 전부터 `orjson`이 없었다. `meteorjson`의 유지보수는 2027-05-31까지라고 README에 적혀 있다.
 
 ---
 
