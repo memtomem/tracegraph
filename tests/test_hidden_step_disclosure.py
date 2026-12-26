@@ -120,9 +120,18 @@ def test_query_errors_come_without_the_warning(tmp_path, monkeypatch):
     def fail(*_args, **_kwargs):
         raise RuntimeError("search broke")
 
-    monkeypatch.setattr(cli, "_match_trace", fail)
+    # A failure of the rule itself is deferred like one of the matcher: a load error comes first.
+    monkeypatch.setattr(cli, "_match_may_be_invisible", fail)
     res = runner.invoke(app, ["query", "tool-failure", str(gap)])
     assert str(res.exception) == "search broke" and "not visible" not in res.output
+    res = runner.invoke(app, ["query", "tool-failure", str(gap), str(broken)])
+    assert res.exit_code == 2 and "broken.json" in res.output
+
+
+def test_query_limit_does_not_change_the_warning(tmp_path):
+    gap, hit = _save(tmp_path, "gap", gaps={MISSING: 1}), _save(tmp_path, "hit", FAILED)
+    assert _query("tool-failure", gap, "--limit", "1") == _warning(1, 1)
+    assert _query("tool-failure", gap, hit, "--limit", "1", code=0) == ""
 
 
 @pytest.mark.cypher
