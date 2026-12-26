@@ -1,6 +1,6 @@
 # Tracegraph handoff
 
-## 현재 전달 상태 — 2026-12-26, 0.12.0 준비, `ef5cdd6`(#246) 기준 (Asia/Seoul)
+## 현재 전달 상태 — 2026-12-26, `382eba1`(v0.12.0) 기준 (Asia/Seoul)
 
 0.11.0(`a1a13cf`) 뒤의 변경을 0.12.0으로 묶었다. #234까지의 PR은 아래 0.11.0 절의 표에 있고, 그 뒤에 착지한 것은 다음과 같다.
 
@@ -12,18 +12,33 @@
 | #240 | `7b64dfb` | #238: 빈 `parentSpanId`를 건너뛰고 `parent_span_id`를 읽는다. Phoenix의 `parent_id`·`parentId`도 같다 |
 | #244 | `9793476` | #230: `query`의 `no matches`와 `diff`가 놓쳤을 수 있는 것을 stderr에 알린다 |
 | #245 | `4e76140` | #215: `--backend ladybug`가 짝 없는 서로게이트를 exit 2로 거부한다 |
-| #246 | `ef5cdd6` | lock에서 `orjson`을 뺐다(Dependabot #16·#17·#18). 배포 패키지는 그대로다 |
+| #246 | `ef5cdd6` | lock에서 `orjson`을 뺐다(Dependabot #16·#17·#18, 셋 다 fixed). 배포 패키지는 그대로다 |
+| #247 | `382eba1` | 0.12.0 준비: 버전·lock, `CHANGELOG.md` `## 0.12.0 - 2026-12-26`, README·USAGE_KO·quick start 문구, 이 절 |
 
+- **0.12.0 공개 완료(2026-12-26).** `agent-tracegraph` 0.12.0이 PyPI 최신이다. `test-v0.12.0`과 `v0.12.0`이 모두 `382eba1`을
+  가리킨다. [GitHub Release v0.12.0](https://github.com/memtomem/tracegraph/releases/tag/v0.12.0)은 prerelease로 게시했다
+  (2026-12-26 04:30:12Z).
 - **0.12.0은 minor다.** 새 옵션(`ingest-otlp --out-dir`, `--allow-missing-parents`)과 새 capture gap `otlp.missing_span_parent`가 있고,
   전에 읽던 입력 일부를 거부한다. artifact·report·review-candidate schema 버전과 `pyproject.toml`의 의존성 범위는 0.11.0과 같다.
 - **업그레이드 주의**는 `CHANGELOG.md` `## 0.12.0`의 "Before you upgrade"에 있다. 배포된 0.11.0과 준비 빌드를 나란히 설치해 확인했다.
-- **배포 절차**는 [릴리스 런북](releasing.md)이다. `pypi` 환경 승인은 소유자가 한다. 배포 결과는 배포한 뒤 이 절에 적는다.
+
+### 검증 증거
+
+| 항목 | 결과 |
+| --- | --- |
+| 0.12.0 배포 | 리허설 run [51895290550](https://github.com/memtomem/tracegraph/actions/runs/51895290550), 배포 run [51895835685](https://github.com/memtomem/tracegraph/actions/runs/51895835685), 둘 다 success. wheel `f7b08e9f522438b1b2749fb83e0da35ec9718f132e8cd267b7646c6b484b1c5d`, sdist `ec5397dd83160feb042454397feffd694a8923061124ed8d6f70cd6e7a42f45d`가 리허설 build·TestPyPI·배포 build·PyPI에서 같다. 두 인덱스 모두 두 파일의 provenance가 200이고 패키지 설명이 태그의 README와 같다 |
+| 새로 설치한 환경(Python 3.12) | TestPyPI와 PyPI 파일 각각으로 core·cypher에서 `verify_wheel.py` PASS. `--out-dir`, `--allow-missing-parents`, `query` 경고, `analyze --baseline` 거부, 서로게이트 거부도 그 wheel로 확인했다 |
+| 전체 스위트 | `8044ddb`에서 3976 passed, 19 skipped(macOS, 3.12, `perf` 포함). 그 뒤 #247에는 문서 문구만 바꾼 커밋 하나가 더 있고, 그 head(`e9ee6cd`)의 PR check 21개와 merge 커밋의 `tests`가 통과했다 |
+| 리뷰 | 변경 기록은 Codex 2라운드(지적 13건, 3건), 릴리스 노트도 2라운드(9건, 1건). 모두 문구였고 고쳤다. 변경 기록 2라운드의 3건은 1라운드에서 고쳐 쓴 문장에서 나왔다. #245는 병합한 뒤 Codex가 봤다 |
 
 ### 남은 결정과 후속 항목
 
-1. **열린 이슈 3개.** #205(LangGraph 완료 여부 `check` 규칙), #242(`inspect`·`explain`·`analyze`가 step을 숨길 수 있는 gap의 일부만
-   알린다), #243(실패일 수 있는 step이 없어도 `check`·`summarize`가 match가 숨었을 수 있다고 본다. 소유자 결정이 필요하다).
+1. **열린 이슈 5개(2026-12-26).** #205(LangGraph 완료 여부 `check` 규칙), #242(`inspect`·`explain`·`analyze`가 step을 숨길 수 있는
+   gap의 일부만 알린다), #243(실패일 수 있는 step이 없어도 `check`·`summarize`가 match가 숨었을 수 있다고 본다. PR #251이 열려 있다),
+   #248(임시 경로 길이에 따라 실패하는 테스트. PR #250이 열려 있다), #249(같은 원인의 CLI 테스트 6개).
 2. **`meteorjson` 유지보수 기한.** README가 약속한 기한은 2027-05-31이다(아래 0.11.0 절의 항목 4).
+3. **`LadybugStore`를 직접 호출할 때의 서로게이트.** `find_matches`의 predicate나 `upsert_edges`의 끝점에 짝 없는 서로게이트가 있으면 여전히
+   `RuntimeError`다. CLI 명령은 이 경로에 닿지 않는다. #245가 범위 밖으로 적었고, 이슈로 등록하지 않았다.
 
 ---
 
