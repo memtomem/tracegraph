@@ -36,6 +36,7 @@ from tracegraph.analysis.patterns import (
     PRESETS,
     PathPattern,
     StepPredicate,
+    TraceIndex,
     build_index,
     find_matches,
     has_match,
@@ -302,44 +303,24 @@ def _satisfies_known(pred: StepPredicate, step: Step) -> bool:
     return True
 
 
-def _could_be_hidden(
-    nt: NormalizedTrace,
-    pattern: PathPattern,
-    *,
-    _constrained_fields: list[set[str]] | None = None,
-) -> bool:
-    """Whether resolving something unknown on this side could add a match.
-
-    A step is relevant only when a predicate constrains a field that is unknown on it and the
-    step's known fields satisfy the rest; an unset CHAIN cannot become a failing TOOL, and a step
-    between gap endpoints is constrained by nothing. A gap that may have omitted a step counts
-    for every preset: nothing about the missing step is known.
-    """
-    if _gap_hides(nt, _MAY_HIDE_FAILURES):
-        return True
-    constrained = (
-        _constrained_fields if _constrained_fields is not None else _constrained(pattern)
-    )
-    for step in nt.steps:
-        for pred, fields in zip(pattern.steps, constrained, strict=True):
-            unknown = {field for field in fields if not _known(step, field)}
-            if unknown and _satisfies_known(pred, step):
-                return True
-    return False
-
-
 @dataclass(frozen=True)
 class _Possible(StepPredicate):
     """A predicate that a step's unknown fields are assumed to satisfy."""
 
-    unnamed: bool = False  # only a step whose name is unknown
+    #: When set, only a step on which one of these fields is unknown matches.
+    unknown: frozenset[str] = frozenset()
 
     def matches(self, step: Step) -> bool:
-        return _satisfies_known(self, step) and not (self.unnamed and _known(step, "name"))
+        return _satisfies_known(self, step) and (
+            not self.unknown or any(not _known(step, field) for field in self.unknown)
+        )
 
 
-def _possible_patterns(pattern: PathPattern) -> Iterator[PathPattern]:
-    """Patterns that together match every path ``pattern`` could, were unknown fields known.
+def _possible_patterns(
+    pattern: PathPattern, constrained: list[set[str]]
+) -> Iterator[PathPattern]:
+    """Patterns that together match every path that ``pattern`` could match, were unknown fields
+    known, and that is not a confirmed match: on one step a constrained field is unknown.
 
     A back-reference holds either between the names as recorded, which the matcher compares, or
     because one of the two names is unknown. Those are separate patterns, so that a trace of many
@@ -349,28 +330,59 @@ def _possible_patterns(pattern: PathPattern) -> Iterator[PathPattern]:
     but not too little.
     """
     preds = [_Possible(**vars(pred)) for pred in pattern.steps]
-    yield PathPattern(tuple(preds))
+
+    def requiring(base: list[_Possible], at: int, fields: set[str]) -> PathPattern:
+        return PathPattern(tuple(
+            replace(pred, unknown=frozenset(fields)) if n == at else pred
+            for n, pred in enumerate(base)
+        ))
+
+    for i, fields in enumerate(constrained):
+        if fields:
+            yield requiring(preds, i, fields)
     free = [replace(pred, same_name_as=None) for pred in preds]
     for i, pred in enumerate(pattern.steps):
         if pred.same_name_as is not None:
             for k in (i, pred.same_name_as):
-                yield PathPattern(tuple(
-                    replace(p, unnamed=True) if n == k else p for n, p in enumerate(free)
-                ))
+                yield requiring(free, k, {"name"})
 
 
-def _match_may_be_invisible(nt: NormalizedTrace, pattern: PathPattern) -> bool:
-    """Whether "no match" on this trace may be wrong: what ``query`` discloses.
+def _could_be_hidden(
+    nt: NormalizedTrace,
+    pattern: PathPattern,
+    *,
+    _index: TraceIndex | None = None,
+    _constrained_fields: list[set[str]] | None = None,
+) -> bool:
+    """Whether this side could hold a match beyond its confirmed ones.
 
-    Either a gap may hide a step or a failure, or the recorded causal paths hold a match once
-    unknown fields are given the benefit of the doubt. The second part runs the matcher itself,
-    so hops, gaps and distinct steps count as they do in a query. That makes it narrower than
-    :func:`_could_be_hidden`, which looks at each predicate alone.
+    Either a gap may hide a step or a failure, about which nothing is known, or the recorded
+    causal paths hold a path that fits once unknown fields are given the benefit of the doubt,
+    and that needs it: a confirmed match is not a hidden one. The second part runs the matcher,
+    so hops, gaps and distinct steps count as they do in a query. It takes the causal edges as
+    recorded; a gap about an edge is the caller's to judge.
     """
     if _gap_hides(nt, _MAY_HIDE_FAILURES):
         return True
-    index = build_index(nt)
-    return any(has_match(nt, possible, index=index) for possible in _possible_patterns(pattern))
+    constrained = (
+        _constrained_fields if _constrained_fields is not None else _constrained(pattern)
+    )
+    # One scan per predicate settles most traces without a search, which can be quadratic.
+    undetermined = False
+    for pred, fields in zip(pattern.steps, constrained, strict=True):
+        fitting = [step for step in nt.steps if _satisfies_known(pred, step)]
+        if not fitting:
+            return False
+        undetermined = undetermined or any(
+            not _known(step, field) for step in fitting for field in fields
+        )
+    if not undetermined or len(pattern.steps) == 1:
+        return undetermined
+    index = _index if _index is not None else build_index(nt)
+    return any(
+        has_match(nt, possible, index=index)
+        for possible in _possible_patterns(pattern, constrained)
+    )
 
 
 # --- context and preconditions ---------------------------------------------------------------
@@ -563,10 +575,10 @@ def _pattern_rule(
         baseline, pattern, _index=_base_index, _constrained_fields=constrained
     )
     cur_open = cur_unknown > 0 or _could_be_hidden(
-        current, pattern, _constrained_fields=constrained
+        current, pattern, _index=_cur_index, _constrained_fields=constrained
     )
     base_open = base_unknown > 0 or _could_be_hidden(
-        baseline, pattern, _constrained_fields=constrained
+        baseline, pattern, _index=_base_index, _constrained_fields=constrained
     )
     increased = sorted((key for key in cur if cur[key] > base[key]), key=lambda key: json.dumps(key))
     total_increased = sum(cur.values()) + cur_unknown > sum(base.values()) + base_unknown

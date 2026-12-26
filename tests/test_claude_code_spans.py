@@ -607,11 +607,11 @@ def test_check_across_the_two_readings_of_a_failed_tool_never_fails(tmp_path):
         3,
         {rule: UNDECIDED if rule in open_for_the_new_reading else PASS for rule in every_rule},
     )
-    # The other way round, a current run of unknown kinds could hide a match of almost anything.
-    decided_for_the_old_reading = {"pattern-not-increased:timeout", "topology-unchanged:shape"}
+    # The other way round the failed step could be a tool, but no preset of several steps has
+    # the other steps it needs, whatever the unknown kinds are.
     assert _check(tmp_path, old, new, every_rule) == (
         3,
-        {rule: PASS if rule in decided_for_the_old_reading else UNDECIDED for rule in every_rule},
+        {rule: UNDECIDED if rule in open_for_the_new_reading else PASS for rule in every_rule},
     )
 
 

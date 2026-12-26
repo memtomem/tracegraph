@@ -36,7 +36,7 @@ from tracegraph._atomic_write import write_text_atomic
 from tracegraph.input_validation import json_lines, loads as load_json
 from tracegraph.analysis import PRESETS
 from tracegraph.analysis import check as regression_check
-from tracegraph.analysis.check import _match_may_be_invisible, _step_omitting_codes
+from tracegraph.analysis.check import _could_be_hidden, _step_omitting_codes
 from tracegraph.analysis.diagnose import (
     HEURISTIC_PARENT_FIDELITY_WARNING,
     MISSING_PARENT_FIDELITY_WARNING,
@@ -1379,7 +1379,7 @@ def _query_file(
     room = None if limit is None else max(limit - len(scan.matches), 0)
     try:
         found, count, fell_back = _match_trace(nt, pattern, backend, room=room)
-        if not scan.total and not count and _match_may_be_invisible(nt, pattern):
+        if not scan.total and not count and _could_be_hidden(nt, pattern):
             scan.may_hide += 1
     except MemoryError:
         raise

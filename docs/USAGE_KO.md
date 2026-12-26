@@ -192,7 +192,8 @@ exit code가 판정입니다. `0`은 PASS, `1`은 FAIL(규칙 위반이 확실�
 PASS를, baseline 쪽에 있으면 FAIL을 낼 수 없어 INSUFFICIENT_EVIDENCE가 됩니다. topology 규칙은 개수가
 아니라 트리를 비교하므로, step을 빠뜨렸을 수 있는 gap이 어느 쪽에 있든 관측된 트리가 같아도 판정 불가입니다. 규칙이 셀 수 없는
 미지는 판정을 막지 않습니다. 예를 들어 `unset` CHAIN은 `pattern-not-increased:tool-failure`를
-막지 않고, 보관하지 않은 오류 메시지는 `timeout`만 막습니다. source가 다르거나 수집 provenance가
+막지 않고, 보관하지 않은 오류 메시지는 `timeout`만 막습니다. 모르는 값은 기록된 인과 edge로 이어진
+step들이 전체로 match가 될 수 있을 때만 여러 step preset을 막습니다. 실패가 필요한 preset은 실패가 없는 실행의 모르는 step 때문에 막히지 않습니다. source가 다르거나 수집 provenance가
 없는(artifact v7 이전) 쌍은 모든 규칙에서, 인과 설정이 다르거나 ingest 때 인과 edge를 추정으로
 고른 쌍은 인과 구조를 읽는 규칙(여러 step preset, topology)에서 판정 불가입니다. 이름이 없는 step은
 이름을 비교하는 곳에서 모두 미지로 다루고, LangGraph checkpoint 이름은 추론값이므로 LangGraph
@@ -262,7 +263,7 @@ uv run tracegraph summarize tool-retry-failure traces/ -o motifs.json
 
 각 group은 match 수와 trace 수를 따로 보여 주고, 직접 열어 볼 수 있는 대표 예시(artifact digest와
 step id)를 최대 3개 붙입니다. 끝에 나오는 coverage는 항상 함께 보세요. 건너뛴 파일 수, match를
-가렸을 수 있는 trace 수, capture 기록이 없는 trace 수, 대체된 값에 기대서 group에서 뺀 match 수가
+가렸을 수 있는 trace 수(기록된 인과 edge를 그대로 두고 판단), capture 기록이 없는 trace 수, 대체된 값에 기대서 group에서 뺀 match 수가
 나옵니다. 이 숫자들은 비율이 아니고, group이 없다고 해서 문제가 없다는 뜻도 아닙니다. 같은
 group이라고 원인이 같다는 뜻도 아닙니다. 현재 버전은 gap이 없는 preset만 받습니다. gap 구간의
 경로는 match에 기록되지 않기 때문입니다.
@@ -590,11 +591,11 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
 
 이 판독이 생기기 전에 ingest한 artifact와 그 뒤에 ingest한 artifact는 같은 span을 다르게
 기술하므로, 비교하기 전에 양쪽을 다시 ingest합니다. 도구 호출이 실패한 실행의 export 하나를 두
-방식으로 읽어 잰 결과: `check` 규칙은 하나도 FAIL하지 않습니다. 열두 규칙 중 새 artifact가
-current일 때 여덟 개, 반대 방향에서 두 개가 PASS입니다.
+방식으로 읽어 잰 결과: `check` 규칙은 하나도 FAIL하지 않습니다. 열두 규칙 중 어느 쪽이
+current이든 여덟 개가 PASS입니다.
 `failures-not-increased`, `pattern-not-increased:tool-failure`, `pattern-not-increased:error`,
-`topology-unchanged`는 양방향 모두 `INSUFFICIENT_EVIDENCE`입니다. 나머지 preset 규칙은 새로 ingest한
-artifact가 current일 때 PASS이고, 반대 방향에서는 `timeout`만 빼고 `INSUFFICIENT_EVIDENCE`입니다.
+`topology-unchanged`는 양방향 모두 `INSUFFICIENT_EVIDENCE`입니다. 나머지 preset 규칙은
+양방향 모두 PASS입니다.
 `topology-unchanged:shape`는 PASS입니다. `diff`는 이름이 바뀐 execution step을 보고하고
 (`--structure`는 보고하지 않습니다), `analyze --baseline`은 그 실행의 step 열 개를 한쪽에서 없어지고
 다른 쪽에서 새로 생긴 것으로 보고하며 `tool-failure` 매치를 하나 더 셉니다.
