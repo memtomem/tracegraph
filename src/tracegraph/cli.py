@@ -1007,7 +1007,7 @@ def _resolves_to(path: Path, target: Path | None) -> bool:
     if ident is not None and ident == _file_identity(target):
         return True
     try:
-        return path.resolve() == target or (
+        return _resolved(path) == target or (
             path.exists() and target.exists() and path.samefile(target)
         )
     except (OSError, RuntimeError):
@@ -1026,8 +1026,8 @@ def _beside_out(path: Path, out: Path) -> bool:
     alias (``/dev/fd/N``) or a bind mount, it cannot be ``out`` under another name.
     """
     try:
-        real = path.resolve()
-        if real == out or os.stat(path).st_nlink < 2:
+        real, fd = _resolved(path), _descriptor(path)
+        if real == out or (os.stat(path) if fd is None else _fd_stat(fd)).st_nlink < 2:
             return True
         here, there = os.stat(real.parent), os.stat(out.parent)
     except (OSError, RuntimeError, ValueError):
@@ -1058,7 +1058,7 @@ def _discover_artifacts(
     discovered: list[tuple[Path, bool]] = []
     linked: list[Path] = []
     try:
-        excluded = exclude.resolve() if exclude is not None else None
+        excluded = _resolved(exclude) if exclude is not None else None
     except (OSError, RuntimeError) as exc:
         raise typer.BadParameter(f"cannot resolve a path: {_load_reason(exc)}") from exc
     try:
@@ -2484,6 +2484,72 @@ def _stdin_file() -> os.stat_result | None:
 _FD_ALIAS = re.compile(r"/dev/fd/(\d+)")
 
 
+#: What macOS was seen to raise for a descriptor's node while others look up ``/dev/fd``.
+_MISREAD = (errno.EBADF, errno.EINVAL)
+
+
+def _descriptor(path: Path) -> int | None:
+    """N when ``path`` leads to the node ``/dev/fd/N``, as ``/dev/stdin`` does on macOS.
+
+    While other processes look up ``/dev/fd``, macOS can fail ``stat("/dev/fd/N")`` or report a
+    symlink there, on which ``realpath`` can fail (#253). So the last component is not looked up
+    once it is the node: only the directories are resolved, and links are followed one at a time.
+    ``None`` is not proof: some spellings only ``realpath`` can follow. Linux has no such node
+    (``/dev/fd`` leads into ``/proc``).
+    """
+    current = os.fspath(path)
+    try:
+        for _ in range(40):  # bounded; a loop is left to the caller's checks
+            directory, name = os.path.split(current)
+            if alias := _FD_ALIAS.fullmatch(os.path.join(os.path.realpath(directory), name)):
+                return int(alias.group(1))
+            current = os.path.join(directory, os.readlink(current))
+    except (OSError, ValueError, RecursionError):
+        # Not a link, a NUL byte, more digits than int() accepts, or a chain of directory links
+        # too long for realpath, which recurses on Python 3.12.
+        pass
+    return None
+
+
+def _fd_stat(fd: int) -> os.stat_result:
+    """``os.fstat``, with a number too large for a descriptor reported as a closed one."""
+    try:
+        return os.fstat(fd)
+    except OverflowError as exc:
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF)) from exc
+
+
+def _resolved(path: Path) -> Path:
+    """``path.resolve()``, also when a descriptor's node is misreported."""
+    try:
+        return path.resolve()
+    except OSError as exc:
+        fd = _descriptor(path) if exc.errno in _MISREAD else None
+        if fd is None:
+            raise
+        return Path(f"/dev/fd/{fd}")
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    """Whether two paths resolve alike or are one existing file by ``samefile``.
+
+    When a descriptor's node is misreported, the descriptor itself is compared instead. Every
+    other failed lookup stays an error.
+    """
+    if _resolved(a) == _resolved(b):
+        return True
+    try:
+        return a.exists() and b.exists() and a.samefile(b)
+    except OSError as exc:
+        fds = _descriptor(a), _descriptor(b)
+        if exc.errno not in _MISREAD or fds == (None, None):
+            raise
+        left, right = (
+            path.stat() if fd is None else _fd_stat(fd) for path, fd in zip((a, b), fds, strict=True)
+        )
+        return os.path.samestat(left, right)
+
+
 def _file_identity(path: Path) -> tuple[int, int] | None:
     """``(st_dev, st_ino)`` of the regular file a read of ``path`` would reach, else ``None``.
 
@@ -2492,13 +2558,18 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
     ``/dev/stdin`` and symlinks to it do on macOS) is a virtual node whose ``stat()`` reports a
     device unrelated to the file behind it, so descriptor N, already open in this process, is
     ``fstat``'ed instead. On Linux ``/proc/self/fd/N`` resolves to the file itself. A path that
-    cannot be stat'ed is ``None``: the caller's own checks report it.
+    cannot be stat'ed is ``None``: the caller's own checks report it. ``realpath`` can name
+    another file than the system opens (a missing directory before ``..``, or a path too long for
+    it), so this only adds refusals and never clears a path.
     """
     try:
-        real = os.path.realpath(path)
-        alias = _FD_ALIAS.fullmatch(real)
-        st = os.fstat(int(alias.group(1))) if alias else os.stat(real)
-    except (OSError, ValueError, OverflowError):  # a missing path, a NUL byte, a huge fd number
+        fd = _descriptor(path)
+        if fd is None:
+            real = os.path.realpath(path)
+            alias = _FD_ALIAS.fullmatch(real)
+            fd = int(alias.group(1)) if alias else None
+        st = os.stat(real) if fd is None else _fd_stat(fd)
+    except (OSError, ValueError):  # a missing path, a NUL byte, a closed descriptor
         return None
     return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
@@ -2507,11 +2578,11 @@ def _distinct_paths(inputs: list[Path], outputs: list[Path], *, stdin: bool = Fa
     """Refuse an output that is an input or an earlier output.
 
     Paths are compared resolved and with ``samefile`` first, so their errors keep their
-    precedence, and then by the identity of the file each one reaches
-    (:func:`_file_identity`), which a descriptor alias such as ``/dev/stdin`` needs. With
-    ``stdin``, one input was read from ``-``: it has no path, so when stdin is redirected from a
-    regular file that file joins the inputs by device and inode. Either way a hardlink or a
-    symlink to an input is caught too.
+    precedence (:func:`_same_path` names the exception), and then by the identity of the file
+    each one reaches (:func:`_file_identity`), which a descriptor alias such as ``/dev/stdin``
+    needs. With ``stdin``, one input was read from ``-``: it has no path, so when stdin is
+    redirected from a regular file that file joins the inputs by device and inode. Either way a
+    hardlink or a symlink to an input is caught too.
     """
     if not outputs:
         return
@@ -2523,9 +2594,7 @@ def _distinct_paths(inputs: list[Path], outputs: list[Path], *, stdin: bool = Fa
     try:
         for output in outputs:
             for previous in seen:
-                if output.resolve() == previous.resolve() or (
-                    output.exists() and previous.exists() and output.samefile(previous)
-                ):
+                if _same_path(output, previous):
                     raise typer.BadParameter("output must not overwrite an input or another output")
             ident = _file_identity(output)
             if ident is not None and ident in taken:
