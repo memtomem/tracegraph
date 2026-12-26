@@ -5,7 +5,7 @@ never enforces a policy; the caller names both traces and every rule. Each rule 
 own, and an input that cannot support a decision makes that rule INSUFFICIENT_EVIDENCE rather
 than PASS or FAIL.
 
-Two facts shape every rule:
+Two facts shape the rules that compare the pair:
 
 * **No source records which step of one run is which step of another.** Positional keys shift
   when a sibling is deleted or a wrapper inserted, so rules compare counts per step signature
@@ -16,6 +16,9 @@ Two facts shape every rule:
   true count open. Every preset predicate is positive, so with substituted values excluded the
   observed counts are lower bounds: FAIL needs a baseline with nothing unknown that could
   matter, PASS needs such a current.
+
+``run-complete`` is the exception to the pair: it judges the current run alone, by the number of
+tasks LangGraph still listed when ``ingest --graph`` read the thread.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 import json
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -65,8 +68,8 @@ CHECK_KIND: Final = "tracegraph.check"
 Outcome = Literal["PASS", "FAIL", "INSUFFICIENT_EVIDENCE"]
 
 #: What each capture gap can hide. A code this build does not know is assumed to hide all of it.
-#: A missing step's status, kind and name are all unknown, so every rule treats the
-#: step-omitting gaps alike. Where a link that names no trace names a present step, the
+#: A missing step's status, kind and name are all unknown, so every rule that compares the pair
+#: treats the step-omitting gaps alike. Where a link that names no trace names a present step, the
 #: unrecorded edge can only hide matches, which the same one-sided rule covers.
 _MAY_OMIT_STEPS = STEP_OMITTING_GAP_CODES
 #: Gaps that may hide a failure on a step that is in the artifact: a LangGraph error channel
@@ -78,10 +81,16 @@ _HEURISTIC_EDGES = HEURISTIC_EDGE_GAP_CODES
 #: Causal edges the adapter could not decide and left out. Every step and status is recorded, so
 #: only the rules that follow edges (paths and the derived tree) are affected.
 _UNDECIDED_EDGES = frozenset({"langgraph.ambiguous_subgraph_return"})
+#: Gaps with which LangGraph can list no task although one is left to run.
+_MAY_HIDE_WORK = _MAY_OMIT_STEPS | {"langgraph.undecodable_send_packets"}
 
 LANGGRAPH_LIMITATION = (
     "LangGraph checkpoint layouts this adapter does not recognize record no failure, so a "
     "failure there would be absent from both counts."
+)
+COMPLETION_LIMITATION = (
+    "Nothing was left to run at the newest root checkpoint, for the graph given to ingest --graph. "
+    "That does not say the last call returned normally or that no step failed."
 )
 REDACTION_WARNING = (
     "Display text was replaced with deterministic redacted aliases; safe-v1 retains structural "
@@ -139,12 +148,19 @@ class TopologyEvidence(_Strict):
     change: str
 
 
-RuleId = Literal["failures-not-increased", "pattern-not-increased", "topology-unchanged"]
+class CompletionEvidence(_Strict):
+    pending_tasks: int = Field(ge=1, strict=True)
+
+
+RuleId = Literal[
+    "failures-not-increased", "pattern-not-increased", "run-complete", "topology-unchanged"
+]
 
 #: Each rule's parameter names and evidence type, enforced by the model and by the schema.
 _RULE_SHAPES: dict[str, tuple[frozenset[str], type]] = {
     "failures-not-increased": (frozenset(), FailureEvidence),
     "pattern-not-increased": (frozenset({"preset", "pattern_version"}), PatternEvidence),
+    "run-complete": (frozenset(), CompletionEvidence),
     "topology-unchanged": (frozenset({"compare"}), TopologyEvidence),
 }
 
@@ -156,7 +172,9 @@ class RuleResult(_Strict):
     outcome: Outcome
     reasons: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
-    evidence: list[FailureEvidence | PatternEvidence | TopologyEvidence] = Field(default_factory=list)
+    evidence: list[
+        FailureEvidence | PatternEvidence | TopologyEvidence | CompletionEvidence
+    ] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _shape_matches_rule(self) -> "RuleResult":
@@ -173,6 +191,8 @@ class RuleResult(_Strict):
             raise ValueError("topology-unchanged compares 'labels' or 'shape'")
         if any(not isinstance(item, evidence_type) for item in self.evidence):
             raise ValueError(f"{self.rule_id} evidence must be {evidence_type.__name__}")
+        if self.rule_id == "run-complete" and len(self.evidence) != (self.outcome == "FAIL"):
+            raise ValueError("run-complete has one evidence item on FAIL and none otherwise")
         return self
 
 
@@ -200,7 +220,7 @@ class RuleSpec:
 
 
 RULE_HELP = (
-    "failures-not-increased, pattern-not-increased:<preset>, "
+    "failures-not-increased, pattern-not-increased:<preset>, run-complete, "
     "topology-unchanged, topology-unchanged:shape"
 )
 
@@ -221,6 +241,8 @@ def parse_rules(texts: list[str]) -> list[RuleSpec]:
             spec = RuleSpec(
                 "pattern-not-increased", (("pattern_version", pattern.pattern_version or 1), ("preset", arg))
             )
+        elif text == "run-complete":
+            spec = RuleSpec("run-complete", ())
         elif rule_id == "topology-unchanged" and arg in ("", "shape"):
             spec = RuleSpec("topology-unchanged", (("compare", "shape" if arg else "labels"),))
         else:
@@ -404,16 +426,20 @@ def _context(nt: NormalizedTrace) -> TraceContext:
     )
 
 
-def _common_reasons(current: NormalizedTrace, baseline: NormalizedTrace) -> list[str]:
+def _side_reasons(label: str, nt: NormalizedTrace) -> list[str]:
     reasons = []
-    for label, nt in (("current", current), ("baseline", baseline)):
-        if nt.trace.capture is None:
-            reasons.append(
-                f"{label}: capture provenance unavailable (artifact written before schema "
-                "version 7); re-ingest with this release"
-            )
-        if not nt.steps:
-            reasons.append(f"{label}: the trace has no steps")
+    if nt.trace.capture is None:
+        reasons.append(
+            f"{label}: capture provenance unavailable (artifact written before schema "
+            "version 7); re-ingest with this release"
+        )
+    if not nt.steps:
+        reasons.append(f"{label}: the trace has no steps")
+    return reasons
+
+
+def _common_reasons(current: NormalizedTrace, baseline: NormalizedTrace) -> list[str]:
+    reasons = _side_reasons("current", current) + _side_reasons("baseline", baseline)
     if current.trace.source_kind != baseline.trace.source_kind:
         reasons.append(
             "the traces come from different sources, whose step granularity and status "
@@ -615,7 +641,9 @@ def _topology_rule(
     reasons = _causal_reasons(current, baseline)
     if not same_projection:
         reasons.append("the traces' derived trees were projected under different rules")
-    if current.trace.schedule_graph != baseline.trace.schedule_graph:
+    # The graphs, not the whole header: how many tasks were left is a fact about the run.
+    cur_graph, base_graph = current.trace.schedule_graph, baseline.trace.schedule_graph
+    if (cur_graph and cur_graph.fingerprint) != (base_graph and base_graph.fingerprint):
         reasons.append("the traces were read against different compiled graphs")
     for label, nt in (("current", current), ("baseline", baseline)):
         if _step_omitting_codes(nt):
@@ -634,6 +662,42 @@ def _topology_rule(
     return "FAIL", [], [TopologyEvidence(change=change) for change in result.changes]
 
 
+def _completion_rule(
+    current: NormalizedTrace,
+) -> tuple[Outcome, list[str], list[CompletionEvidence]]:
+    """Whether LangGraph had nothing left to run, by the number ``ingest --graph`` recorded.
+
+    No step is read: a finished run can keep the steps of an earlier failure or pause, and a run
+    that stopped while its last results were being applied leaves none.
+    """
+    if current.trace.source_kind != "langgraph":
+        return "INSUFFICIENT_EVIDENCE", [
+            "current: only a LangGraph checkpoint ingest records whether tasks were left to run"
+        ], []
+    reasons = _side_reasons("current", current)
+    if reasons:
+        return "INSUFFICIENT_EVIDENCE", reasons, []
+    graph = current.trace.schedule_graph
+    if graph is None:
+        return "INSUFFICIENT_EVIDENCE", [
+            "current: ingested without --graph, so tasks left to run were not looked for"
+        ], []
+    if graph.pending_tasks is None:
+        return "INSUFFICIENT_EVIDENCE", [
+            "current: the number of tasks left to run was not recorded: the artifact was written "
+            "before schema version 10 (re-ingest with this release), the thread has no root "
+            "checkpoint, LangGraph's task list is not reliable for this kind of graph, or it is empty "
+            "although a task's result was never applied"
+        ], []
+    if graph.pending_tasks:
+        return "FAIL", [], [CompletionEvidence(pending_tasks=graph.pending_tasks)]
+    if _gap_hides(current, _MAY_HIDE_WORK):
+        return "INSUFFICIENT_EVIDENCE", [
+            "current: LangGraph listed no task, but a capture gap could hide one"
+        ], []
+    return "PASS", [], []
+
+
 def evaluate(current: NormalizedTrace, baseline: NormalizedTrace, rules: list[RuleSpec]) -> CheckReport:
     """Evaluate ``rules`` over the pair. Raises ``ValueError`` for a malformed trace."""
     current, baseline = _validated_copy(current), _validated_copy(baseline)
@@ -648,7 +712,12 @@ def evaluate(current: NormalizedTrace, baseline: NormalizedTrace, rules: list[Ru
         evidence: list = []
         limitations: list[str] = []
         outcome: Outcome
-        if common:
+        if spec.rule_id == "run-complete":
+            # Judges the current run alone, so nothing about the baseline can block it.
+            outcome, reasons, evidence = _completion_rule(current)
+            if outcome == "PASS":
+                limitations.append(COMPLETION_LIMITATION)
+        elif common:
             outcome, reasons = "INSUFFICIENT_EVIDENCE", list(common)
         elif spec.rule_id == "failures-not-increased":
             outcome, reasons, evidence = _failures_rule(current, baseline)
@@ -669,12 +738,16 @@ def evaluate(current: NormalizedTrace, baseline: NormalizedTrace, rules: list[Ru
                     _cur_index=cur_index,
                     _base_index=base_index,
                 )
-        else:
+        elif spec.rule_id == "topology-unchanged":
             same_projection = contexts[0].projection_rule == contexts[1].projection_rule
             outcome, reasons, evidence = _topology_rule(
                 current, baseline, str(params["compare"]), same_projection
             )
-        if outcome == "PASS" and langgraph and spec.rule_id != "topology-unchanged":
+        else:
+            assert_never(spec.rule_id)
+        if outcome == "PASS" and langgraph and spec.rule_id in (
+            "failures-not-increased", "pattern-not-increased"
+        ):
             # What still stands behind a LangGraph PASS once no capture gap could hide a failure.
             limitations.append(LANGGRAPH_LIMITATION)
         results.append(

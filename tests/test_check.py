@@ -45,6 +45,7 @@ runner = CliRunner()
 FAILURES = "failures-not-increased"
 TOPOLOGY = "topology-unchanged"
 SHAPE = "topology-unchanged:shape"
+COMPLETE = "run-complete"
 
 
 def pattern(preset: str) -> str:
@@ -625,6 +626,11 @@ def _report_payload():
     return json.loads(check.dumps(_run(cur, base, FAILURES, pattern("tool-failure"), SHAPE)))
 
 
+def _completion_payload(left=2):
+    run = _counted(left)
+    return json.loads(check.dumps(_run(run, run, COMPLETE)))
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -740,7 +746,7 @@ OMITS_STEPS = ["langgraph.malformed_pending_writes", "langgraph.undecided_interr
 
 @pytest.mark.parametrize("code", OMITS_STEPS)
 @pytest.mark.parametrize("rule", [FAILURES, pattern("tool-failure"), pattern("tool-retry-failure"), SHAPE])
-def test_every_rule_treats_a_possibly_missing_step_as_unknown(code, rule):
+def test_every_comparison_rule_treats_a_possibly_missing_step_as_unknown(code, rule):
     def lg(status, gaps=None):
         return _trace("t", [("x", TOOL, "call_tool", status)], source="langgraph", links=None, gaps=gaps)
     # A step that may be missing from the current blocks PASS; from the baseline, FAIL.
@@ -830,3 +836,130 @@ def test_a_rewritten_error_makes_a_success_dependent_pattern_insufficient_either
         report = _run(cur, base, rule)
         assert _one(report) == "INSUFFICIENT_EVIDENCE"
         assert any("needs to succeed" in r for r in report.rules[0].reasons)
+
+
+# --- run-complete (#205) -----------------------------------------------------------------------
+
+_GRAPH = "sha256:" + "a" * 64
+
+
+def _counted(left, *, gaps=None, source="langgraph", capture=True, steps=None, graph=True):
+    """A trace whose header says how many tasks LangGraph still listed (``None``: not recorded)."""
+    nt = _trace("t", [("x", TOOL, "call_tool", OK)] if steps is None else steps,
+                source=source, links=None, gaps=gaps, capture=capture)
+    if graph:
+        nt.trace.schedule_graph = ScheduleGraph(fingerprint=_GRAPH, pending_tasks=left)
+    return nt
+
+
+def _completion(current, baseline=None):
+    [rule] = _run(current, baseline or current, COMPLETE).rules
+    return rule
+
+
+def test_completion_is_decided_by_the_number_of_tasks_left():
+    done, stopped = _completion(_counted(0)), _completion(_counted(3))
+    assert (done.outcome, done.evidence, done.reasons) == ("PASS", [], [])
+    assert done.limitations == [check.COMPLETION_LIMITATION]
+    assert (stopped.outcome, stopped.reasons, stopped.limitations) == ("FAIL", [], [])
+    assert [item.model_dump() for item in stopped.evidence] == [{"pending_tasks": 3}]
+
+
+@pytest.mark.parametrize(("current", "reason"), [
+    (_counted(None, graph=False), "without --graph"),
+    (_counted(None), "was not recorded"),
+    (_counted(0, capture=False), "capture provenance unavailable"),
+    (_counted(0, steps=[]), "no steps"),
+    # A header no adapter writes for these sources must not be believed.
+    (_counted(0, source="otlp"), "only a LangGraph checkpoint ingest"),
+    (_counted(2, source="phoenix"), "only a LangGraph checkpoint ingest"),
+], ids=["no graph", "no number", "pre-v7", "empty", "otlp", "phoenix"])
+def test_completion_without_a_recorded_number_is_insufficient(current, reason):
+    rule = _completion(current)
+    assert rule.outcome == "INSUFFICIENT_EVIDENCE"
+    assert reason in " ".join(rule.reasons)
+    assert rule.evidence == [] and rule.limitations == []
+
+
+@pytest.mark.parametrize("code", [*OMITS_STEPS, "langgraph.undecodable_send_packets", "langgraph.from_a_newer_writer"])
+def test_a_gap_that_can_hide_work_blocks_only_a_complete_answer(code):
+    assert _completion(_counted(0, gaps={code: 1})).outcome == "INSUFFICIENT_EVIDENCE"
+    assert _completion(_counted(1, gaps={code: 1})).outcome == "FAIL"
+
+
+def test_a_gap_that_hides_no_work_leaves_completion_decided():
+    assert _completion(_counted(0, gaps={"langgraph.rewritten_error_channel": 1})).outcome == "PASS"
+
+
+@pytest.mark.parametrize("baseline", [
+    _counted(None, capture=False, graph=False),
+    _counted(None, steps=[], graph=False),
+    _trace("b", [("x", TOOL, "call_tool", OK)]),
+], ids=["pre-v7", "empty", "other source"])
+def test_only_completion_ignores_a_baseline_that_cannot_be_compared(baseline):
+    others = {FAILURES: "INSUFFICIENT_EVIDENCE", TOPOLOGY + ":shape": "INSUFFICIENT_EVIDENCE",
+              "pattern-not-increased:1,tool-failure": "INSUFFICIENT_EVIDENCE"}
+    rules = (FAILURES, pattern("tool-failure"), COMPLETE, SHAPE)
+    for left, outcome, verdict in ((0, "PASS", "INSUFFICIENT_EVIDENCE"), (1, "FAIL", "FAIL")):
+        report = _run(_counted(left), baseline, *rules)
+        assert _outcomes(report) == {**others, COMPLETE: outcome}
+        assert report.verdict == verdict
+        assert report.baseline.artifact_digest == analyze(baseline).artifact_digest
+
+
+def test_a_baseline_that_stopped_does_not_matter_to_completion():
+    assert _completion(_counted(0), _counted(5)).outcome == "PASS"
+
+
+def test_topology_compares_the_graphs_and_not_the_tasks_left():
+    assert _one(_run(_counted(0), _counted(1), SHAPE)) == "PASS"
+    assert _one(_run(_counted(0), _counted(None), SHAPE)) == "PASS"  # written by an older release
+    other = _counted(0)
+    other.trace.schedule_graph = ScheduleGraph(fingerprint="sha256:" + "b" * 64, pending_tasks=0)
+    assert _one(_run(_counted(0), other, SHAPE)) == "INSUFFICIENT_EVIDENCE"
+    assert _one(_run(_counted(0), _counted(None, graph=False), SHAPE)) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_each_langgraph_pass_carries_its_own_limitation():
+    run = _counted(0)
+    limits = {rule.rule_id: rule.limitations for rule in _run(run, run, FAILURES, COMPLETE, SHAPE).rules}
+    assert limits == {FAILURES: [check.LANGGRAPH_LIMITATION], COMPLETE: [check.COMPLETION_LIMITATION], TOPOLOGY: []}
+
+
+def test_run_complete_is_selected_by_name_only():
+    [spec] = check.parse_rules([COMPLETE, COMPLETE])
+    assert (spec.rule_id, spec.params) == (COMPLETE, ())
+    with pytest.raises(ValueError, match="unknown rule"):
+        check.parse_rules([COMPLETE + ":x"])
+    assert COMPLETE in check.RULE_HELP
+
+
+@pytest.mark.parametrize("left", [0, 2])
+def test_the_schema_and_the_model_accept_a_completion_report(left):
+    payload = _completion_payload(left)
+    Draft202012Validator(SCHEMA).validate(payload)
+    assert check.CheckReport.model_validate(payload).model_dump(mode="json") == payload
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r.update(params={"compare": "shape"}),
+    lambda r: r.update(evidence=[{"change": "x"}]),
+    lambda r: r.update(evidence=[]),
+    lambda r: r.update(evidence=r["evidence"] * 2),
+    lambda r: r.update(outcome="PASS"),
+    lambda r: r.update(outcome="INSUFFICIENT_EVIDENCE"),
+    lambda r: r.update(rule_id="failures-not-increased"),
+    lambda r: r["evidence"][0].update(pending_tasks=0),
+    lambda r: r["evidence"][0].update(pending_tasks=True),
+    lambda r: r["evidence"][0].update(pending_tasks="2"),
+    lambda r: r["evidence"][0].update(extra=1),
+    lambda r: r["evidence"][0].clear(),
+], ids=["params", "other evidence", "none on FAIL", "two", "on PASS", "on INSUFFICIENT", "other rule",
+        "zero", "boolean", "string", "extra", "missing"])
+def test_the_schema_and_the_model_refuse_the_same_completion_reports(change):
+    payload = _completion_payload()
+    change(payload["rules"][0])
+    with pytest.raises(ValidationError):
+        Draft202012Validator(SCHEMA).validate(payload)
+    with pytest.raises(ValueError):
+        check.CheckReport.model_validate(payload)

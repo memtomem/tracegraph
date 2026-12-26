@@ -179,13 +179,14 @@ uv run tracegraph check B.json --baseline A.json \
   --rule failures-not-increased --rule pattern-not-increased:tool-failure --json-out check.json
 ```
 
-exit code가 판정입니다. `0`은 PASS, `1`은 FAIL(규칙 위반이 확실함: 실패·매치 증가 또는 트리
-변경), `3`은 INSUFFICIENT_EVIDENCE(판정할 증거가
+exit code가 판정입니다. `0`은 PASS, `1`은 FAIL(규칙 위반이 확실함: 실패·매치 증가, 트리
+변경, 또는 실행할 task가 남음), `3`은 INSUFFICIENT_EVIDENCE(판정할 증거가
 부족하고 FAIL은 없음), `2`는 잘못된 입력·설정이며 이때는 보고서를 쓰지 않습니다.
 
 - `failures-not-increased`: step의 `(kind, name)`별 오류 수와 전체 오류 수가 늘지 않았는지 봅니다.
 - `pattern-not-increased:<preset>`: preset의 확정된 매치 수가 늘지 않았는지 봅니다.
 - `topology-unchanged` / `topology-unchanged:shape`: 파생 트리를 label 포함 / 모양만 비교합니다.
+- `run-complete`: 현재 실행에 더 실행할 task가 없는지 봅니다. baseline은 보지 않습니다(아래).
 
 실행 간에 "이 step이 저 step"이라는 기록은 어느 source에도 없으므로 개수로 비교합니다. 같은
 이름의 step 둘이 실패를 서로 바꾼 경우는 잡지 못하며, 위치 기준 비교는 `analyze --baseline`이
@@ -196,7 +197,7 @@ PASS를, baseline 쪽에 있으면 FAIL을 낼 수 없어 INSUFFICIENT_EVIDENCE�
 미지는 판정을 막지 않습니다. 예를 들어 `unset` CHAIN은 `pattern-not-increased:tool-failure`를
 막지 않고, 보관하지 않은 오류 메시지는 `timeout`만 막습니다. 모르는 값은 기록된 인과 edge로 이어진
 step들이 전체로 match가 될 수 있을 때만 여러 step preset을 막습니다. 실패가 필요한 preset은 실패가 없는 실행의 모르는 step 때문에 막히지 않습니다. source가 다르거나 수집 provenance가
-없는(artifact v7 이전) 쌍은 모든 규칙에서, 인과 설정이 다르거나 ingest 때 인과 edge를 추정으로
+없는(artifact v7 이전) 쌍은 `run-complete`를 뺀 모든 규칙에서, 인과 설정이 다르거나 ingest 때 인과 edge를 추정으로
 고른 쌍은 인과 구조를 읽는 규칙(여러 step preset, topology)에서 판정 불가입니다. 이름이 없는 step은
 이름을 비교하는 곳에서 모두 미지로 다루고, LangGraph checkpoint 이름은 추론값이므로 LangGraph
 실행에서는 label 포함 topology 규칙이 판정 불가이고 `:shape`은 판정합니다. 입력은 파일·stdin 하나씩이며 디렉터리는 받지 않습니다. 입력이 그 실행의 완전한
@@ -204,6 +205,29 @@ step들이 전체로 match가 될 수 있을 때만 여러 step preset을 막습
 않습니다. 흔적이 남는 누락은 capture gap으로 기록되고, 그 누락이 바꿀 수 있는 규칙은 판정
 불가(`INSUFFICIENT_EVIDENCE`)가 됩니다. link가 빠진 span을 가리키는 경우, 그리고 `--allow-missing-parents`로 읽은
 trace에서 parent가 빠진 span을 가리키는 경우입니다(옵션이 없으면 그 trace는 exit 2로 거부됩니다).
+
+`run-complete`는 `ingest --graph`로 만든 LangGraph artifact에서만 판정합니다. 이때 thread의 가장 새 root
+checkpoint에서 LangGraph가 나열하는 task 수를 기록하고, 규칙은 그 수를 봅니다. baseline은 명령에 여전히
+필요하지만 이 규칙의 결과를 바꾸지 않습니다.
+
+- PASS: 실행할 task가 남지 않았습니다. 예전 실패나 중단을 재개·처리했거나 fork로 지나간 경우도 같습니다.
+- FAIL: task가 남았습니다. recursion limit, 프로세스 종료, breakpoint, `interrupt()`, 예외로 멈춘 경우입니다.
+  일부러 멈춘 실행도 LangGraph가 멈춰 둔 task를 나열하면 똑같이 FAIL이므로, 그런 실행에는 이 규칙을 고르지 마세요.
+- INSUFFICIENT_EVIDENCE: `--graph` 없이 ingest했거나, artifact v10 이전 버전으로 만들었거나, LangGraph checkpoint
+  ingest가 아니거나, 수를 기록하지 않는 그래프·thread입니다. 나열된 task가 없지만 task를 가릴 수 있는 capture
+  gap이 있을 때도 같습니다.
+
+LangGraph의 목록이 실제로 실행할 task와 다른 것이 확인된 그래프에는 수를 기록하지 않습니다. `StateGraph` 없이 만든
+`Pregel`(functional API 포함), 이름 있는 키가 아니라 값 하나를 입력으로 받는 노드가 있는 그래프(`StateGraph(int)`),
+아무도 쓰기 전부터 켜져 있는 trigger가 있는 그래프(예: 빈 노드 목록을 기다리는 join, `add_edge([], "b")`)입니다. root checkpoint가 없는 thread에도 기록하지 않습니다. 나열된 task가 없는데
+가장 새 root checkpoint에 적용되지 않은 task 결과가 남아 있을 때도 같습니다. 병렬 쓰기 충돌로 실패한 실행 일부가 이렇게
+남습니다.
+
+PASS는 마지막 호출이 정상 반환했거나 실패한 step이 없다는 뜻이 아닙니다. 마지막 노드가 recursion limit에 딱 맞춰
+끝나면 `GraphRecursionError`가 나도 남은 task는 없습니다. `failures-not-increased`도 이 경우는 잡지 못합니다.
+step에 기록된 오류를 비교하는데 실패한 step이 없기 때문입니다. 두 규칙 모두 호출이 성공했음을 보여 주지는 않습니다. 답은 넘긴
+그래프를 기준으로 합니다.
+
 `--json-out` 보고서는 `tracegraph.check` v1(`contracts/check-report.schema.json`)이며 두 입력의
 정규화 artifact digest와 규칙 id·버전·인자를 담습니다.
 
@@ -739,17 +763,17 @@ step이 됩니다. 끝났는지·실패했는지·멈췄는지는 여전히 chec
 
 - **결과는 넘긴 그래프에 대한 답입니다.** 다른 그래프는 같은 checkpoint에서 다른 task를 예약할
   수 있고, checkpoint 하나로는 어느 그래프가 썼는지 증명할 수 없습니다. 그래서 artifact에
-  그래프의 구조 지문(`trace.schedule_graph`)을 남깁니다. 예약된 task가 없어도 남기므로 "확인했고
-  남은 일이 없음"과 "확인하지 않음"이 구분됩니다.
+  그래프의 구조 지문(`trace.schedule_graph`)을 남깁니다. 예약된 task가 없어도 남기므로 그래프로
+  확인한 artifact와 확인하지 않은 artifact가 구분됩니다.
 - **공시만 하는 경우:** 그 checkpoint에 저장됐지만 아직 적용되지 않은 `Command(goto=...)` 입력과,
   그래프에 없는 노드로 가는 `Send` packet은 LangGraph 자신의 답에서 빠지므로 ingest 때 경고로
   알립니다.
 - **코드가 실행됩니다.** 모듈을 import하므로 top-level 코드가 돌고, checkpoint를 읽는 동안 그래프의
   state callback(schema mapper·validator, reducer, custom channel, managed value, cache-key 함수)이
   실행됩니다. 노드는 실행되지 않습니다. `--graph`를 직접 줄 때만 쓰며 추론하지 않습니다.
-- `--graph`로 읽은 artifact는 0.4.x 이하 버전이 읽지 않습니다. 내용상 `schema_version` 6이
-  필요하고, 이 릴리스의 새 ingest는 아래 수집 provenance 때문에 7을 선언합니다. trace status는
-  그대로입니다.
+- `--graph`로 새로 읽은 artifact는 남은 task 수(`schedule_graph.pending_tasks`, 기록을 남긴 task도 포함)를
+  담고 `schema_version` 10을 선언하므로 0.12.0 이하 버전이 읽지 않습니다. 수를 기록하지 않는 그래프·thread는
+  예전처럼 7(또는 9)입니다. trace status는 그대로입니다.
 
 ### trace status와 기록된 task 표식
 
@@ -774,13 +798,14 @@ current: recorded task markers: 1 interrupted · 1 scheduled; trace status repor
   세지 않고 공시합니다.
 - 실패도 interrupt도 기록하지 않은 정지(root 그래프의 recursion limit, 프로세스 종료, static
   breakpoint)는 `--graph` 없이는 표식이 없습니다.
-- `check`는 규칙마다 그 규칙의 증거를 판정하며, 완료 여부를 판정하지 않습니다.
+- `check` 규칙 중 완료 여부를 판정하는 것은 `run-complete`뿐이며, 이 표식이 아니라 LangGraph가 나열한 task 수를
+  봅니다.
 
 ### 수집 provenance (capture)
 
 새로 ingest한 artifact는 adapter가 관측하지 못한 것을 함께 기록하고 `schema_version` 7을
 선언합니다(origin이 `graph_parent_heuristic`인 edge가 있으면 8, `checkpoint_subgraph_return`인 edge가
-있으면 9, 아래 참조). 그 이전 릴리스가 만든 artifact는 읽고 다시 저장해도 이전 릴리스가 쓰던 그대로입니다
+있으면 9, `pending_tasks`를 기록하면 10, 아래 참조). 그 이전 릴리스가 만든 artifact는 읽고 다시 저장해도 이전 릴리스가 쓰던 그대로입니다
 (v2–v6은 바이트까지 같고, v1은 지금처럼 v2로 migration됩니다). provenance가 새로 붙지는 않습니다.
 
 - `trace.capture.gaps`: ingest 경고 하나마다 고정 코드와 개수가 남습니다. 읽을 때는 형식에 맞는

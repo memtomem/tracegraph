@@ -8,8 +8,28 @@ explicitly.
 
 ## Unreleased
 
+### Added
+
+- **`check --rule run-complete` says whether a LangGraph run had anything left to run.** It passes
+  when nothing was left, fails when a task was (the recursion limit, a killed process, a breakpoint,
+  `interrupt()`, an exception), and is insufficient when the artifact does not record it. It is
+  opt-in, judges the current run alone, and needs an artifact ingested with `--graph` by this
+  release. `PASS` does not mean that the last call returned normally. The check report stays
+  version 1, but an older copy of `contracts/check-report.schema.json` refuses a report that selects
+  this rule, because it does not know the `rule_id`. (#205)
+
 ### Changed
 
+- **`ingest --graph` writes artifact version 10**, which adds `schedule_graph.pending_tasks`: how many
+  tasks LangGraph lists at the newest root checkpoint. **Releases up to 0.12.0 refuse such an artifact**,
+  and its `artifact_digest` differs from the one they gave for the same run: ingest both sides again
+  before comparing digests. No number is recorded for a thread without a root checkpoint, a
+  `Pregel` built without `StateGraph`, a graph with a node whose input is one value instead of
+  named keys, or a graph with a trigger that is set before anything wrote to it (a join over no
+  nodes), nor when nothing is listed although a task's result was never applied; those artifacts, artifacts ingested without `--graph` and
+  existing files keep their version and bytes. The topology rules of `check` compare the
+  graphs and ignore the number, so `topology-unchanged:shape` can still compare an old artifact with
+  a new one. (#205)
 - **`analyze --baseline` gives no pattern count, token, cost or duration difference when a step may be
   missing from either trace.** A step lost from the export used to read as a fixed failure or as
   saved tokens. The text says "unavailable"; in the JSON report `metric_deltas` holds `null` and

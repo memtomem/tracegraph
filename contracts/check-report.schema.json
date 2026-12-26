@@ -173,6 +173,7 @@
           "enum": [
             "failures-not-increased",
             "pattern-not-increased",
+            "run-complete",
             "topology-unchanged"
           ]
         },
@@ -260,6 +261,50 @@
               "evidence": {
                 "items": {
                   "$ref": "#/$defs/pattern_evidence"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "rule_id": {
+                "const": "run-complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "maxProperties": 0
+              },
+              "evidence": {
+                "maxItems": 1,
+                "items": {
+                  "$ref": "#/$defs/completion_evidence"
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "outcome": {
+                  "const": "FAIL"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "minItems": 1
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "evidence": {
+                  "maxItems": 0
                 }
               }
             }
@@ -377,6 +422,20 @@
               "type": "string"
             }
           }
+        }
+      }
+    },
+    "completion_evidence": {
+      "description": "How many tasks LangGraph still listed at the current run's newest root checkpoint, for the graph given to ingest --graph.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pending_tasks"
+      ],
+      "properties": {
+        "pending_tasks": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
