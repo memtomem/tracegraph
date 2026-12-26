@@ -160,6 +160,8 @@ uv run tracegraph diff A.json B.json
 판정은 기록된 step만 다룹니다. step이 빠졌을 수 있는 실행이 있으면 어느 쪽인지와 그 이유(capture gap)를 stderr로
 알리며, exit code는 바뀌지 않습니다. 기록된 step 사이의 원인 edge에 관한 gap(예: `otlp.graph_parent_fallback`)은
 알리지 않습니다. 이런 것까지 고려해 판정하려면 `check`를 쓰세요.
+`inspect`·`explain`·`query --explain`(보여 주는 매치마다)·`analyze`와 incident memo도 step을 빠뜨렸을 수 있는 gap을
+알립니다. memo는 이 버전이 모르는 gap은 이름 대신 개수만 적습니다.
 
 label은 무시하고 topology만 비교하려면 `--structure`를 붙입니다.
 

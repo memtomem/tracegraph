@@ -31,7 +31,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from tracegraph._atomic_write import write_text_atomic
 from tracegraph.analysis.ahu import default_label, diff as tree_diff, structure_only
-from tracegraph.analysis.diagnose import _ALIAS, _digest, _display_name, _safe
+from tracegraph.analysis.diagnose import (
+    _ALIAS,
+    _digest,
+    _display_name,
+    _gap_codes,
+    _safe,
+    _step_omitting_codes,
+)
 from tracegraph.analysis.patterns import (
     PRESETS,
     PathPattern,
@@ -225,19 +232,9 @@ def parse_rules(texts: list[str]) -> list[RuleSpec]:
 # --- what each side knows --------------------------------------------------------------------
 
 
-def _gap_codes(nt: NormalizedTrace) -> set[str]:
-    return {gap.code for gap in nt.trace.capture.gaps} if nt.trace.capture else set()
-
-
 def _gap_hides(nt: NormalizedTrace, effect: frozenset[str]) -> bool:
     codes = _gap_codes(nt)
     return bool(codes & effect) or bool(codes - CAPTURE_GAP_CODES)
-
-
-def _step_omitting_codes(nt: NormalizedTrace) -> list[str]:
-    """The trace's gaps that may omit a step, a code this build does not know included."""
-    codes = _gap_codes(nt)
-    return sorted((codes & _MAY_OMIT_STEPS) | (codes - CAPTURE_GAP_CODES))
 
 
 def _signature_known(step: Step) -> bool:

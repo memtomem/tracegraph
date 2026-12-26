@@ -311,8 +311,10 @@ When nothing matched, `query` says on stderr how many of the traces searched may
 is not visible: a step or a failure may be missing, or a value the pattern reads is unknown, as the
 message is for `timeout` after `--redact-errors`. When something matched it says nothing about the
 traces that did not. `diff` names on stderr a run that may be missing a step, with the capture gap
-that says so. Neither warns about a gap in the causal edges between recorded steps, such as
-`otlp.graph_parent_fallback`. `check` is the command whose verdict and exit code take all of this
+that says so. Neither of these two warnings covers a gap in the causal edges between recorded steps,
+such as `otlp.graph_parent_fallback`. `inspect`, `explain`, `query --explain` for each match shown,
+`analyze` and the incident memo also say when a gap may have left a step out; the memo counts, and
+does not name, codes it does not know. `check` is the command whose verdict and exit code take all of this
 into account.
 
 The official `tool-retry-failure@v2` matches three consecutive causal steps:
