@@ -950,13 +950,17 @@ def test_text_outside_ascii_is_stored_and_matched() -> None:
         assert store.trace() == nt
 
 
-@pytest.mark.parametrize("command", ["query", "query dir", "query dir --strict", "explain", "export"])
+@pytest.mark.parametrize(
+    "command", ["query", "query dir", "query dir --strict", "explain", "export", "export dir"]
+)
 def test_cli_ladybug_backend_rejects_a_lone_surrogate_cleanly(tmp_path, command) -> None:
     traces = tmp_path / "traces"
     traces.mkdir()
     bad = traces / "bad.json"
     artifact.save_atomic(_surrogate_in("thread_id"), bad)
-    artifact.save_atomic(_linear("G", ("good", StepKind.TOOL, ERR)), traces / "good.json")
+    good = _linear("G", ("server::good", StepKind.TOOL, ERR))
+    good.trace.run_id = "g"  # review candidates need one
+    artifact.save_atomic(good, traces / "good.json")
     out = tmp_path / "candidates.json"
     args = {
         "query": ["query", "tool-failure", str(bad)],
@@ -964,6 +968,7 @@ def test_cli_ladybug_backend_rejects_a_lone_surrogate_cleanly(tmp_path, command)
         "query dir --strict": ["query", "tool-failure", str(traces), "--strict"],
         "explain": ["explain", str(bad), "s0"],
         "export": ["export-review-candidates", "tool-failure", str(bad), "--out", str(out)],
+        "export dir": ["export-review-candidates", "tool-failure", str(traces), "--out", str(out)],
     }[command]
 
     res = runner.invoke(app, [*args, "--backend", "ladybug"])
