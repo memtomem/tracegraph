@@ -6,6 +6,20 @@ The **artifact** schema version and the **report**/**review-candidate** JSON sch
 separate contracts from this version number; changes to any of them are called out
 explicitly.
 
+## Unreleased
+
+### Changed
+
+- **`check` and `summarize` treat a match as possibly hidden only when one could exist.** An
+  unknown kind, name, status or message used to count when it could satisfy one step of a preset,
+  even if no recorded step could satisfy another. It now counts only on a causal path that would
+  match as a whole. `check --rule pattern-not-increased:<preset>` can therefore answer `PASS` or
+  `FAIL` where it answered `INSUFFICIENT_EVIDENCE` (exit 0 or 1 instead of 3), so **a CI job can
+  newly fail** on an increase that such an unknown in the baseline used to excuse. `PASS` and
+  `FAIL` answers do not change. The example LangGraph run without a failure, compared with itself,
+  passes for all nine presets, where five were insufficient. "May hide matches" in `summarize`
+  can go down. (#243)
+
 ## 0.12.0 - 2026-12-26
 
 ### Before you upgrade

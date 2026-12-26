@@ -198,7 +198,7 @@ def _unnamed_failed_tools_off_a_chain(n: int) -> tuple[list[tuple], list[tuple[i
 def test_the_hidden_match_rule_scales_linearly_when_no_pair_exists(shape):
     # Every endpoint could pair with a step of unknown name, and none is downstream of one.
     # Listing the pairs took over 10 s at 4000 steps, where the query itself took no time.
-    from tracegraph.analysis.check import _match_may_be_invisible
+    from tracegraph.analysis.check import _could_be_hidden
     from tracegraph.analysis.patterns import PRESETS
 
     timings = []
@@ -215,7 +215,7 @@ def test_the_hidden_match_rule_scales_linearly_when_no_pair_exists(shape):
         samples = []
         for _ in range(3):
             start = time.perf_counter()
-            assert not _match_may_be_invisible(nt, PRESETS["tool-repeat-failure-heuristic"])
+            assert not _could_be_hidden(nt, PRESETS["tool-repeat-failure-heuristic"])
             samples.append(time.perf_counter() - start)
         timings.append(median(samples))
     for before, after in zip(timings, timings[1:], strict=False):

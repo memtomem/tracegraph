@@ -147,6 +147,8 @@ on the current side and FAIL on the baseline side, so the rule reports `INSUFFIC
 The topology rule compares trees rather than counts, so such a gap on either side makes it
 insufficient even when the observed trees match. Unknowns a rule cannot count leave it decided: an unset CHAIN does not block
 `pattern-not-increased:tool-failure`, and a withheld error message blocks only `timeout`.
+An unknown field blocks a preset of several steps only when recorded causal edges join steps that
+could match it as a whole: an unknown step does not block a preset that needs a failure the run does not have.
 Pairs from different sources or ingested before capture provenance (artifact version 7) are
 insufficient for every rule; pairs read with different causal settings, or with causal edges
 chosen heuristically at ingest, are insufficient for the rules that read causal structure
@@ -352,7 +354,8 @@ ids. Only *confirmed* matches are grouped, by the same rule as `check`. A match 
 substituted value (a defaulted kind, an unrecorded status) is counted as unconfirmed instead. A
 field that is not known is written as `null` and listed under the step's `unknown`, never by the
 value that stands in for it. The coverage section is always printed. It shows how many artifacts
-were discovered, valid and skipped; how many traces may hide a match (`check`'s per-preset rule);
+were discovered, valid and skipped; how many traces may hide a match (`check`'s per-preset rule,
+which takes the recorded causal edges as they are);
 how many disclose any capture gap; how many carry no capture record; and the unconfirmed matches.
 None of it is a rate, and an empty result is not an all-clear. A group does not show a shared root
 cause. Version 1 accepts only strictly adjacent presets: between gap endpoints the matched path
@@ -541,11 +544,10 @@ other two spans of a call is not read.
 An artifact ingested before this reading existed and one ingested after it describe the same
 spans differently, so ingest both sides again before comparing them. Measured on one export
 of a run with a failed tool call, read both ways: no `check` rule fails; of the twelve,
-eight pass with the newly ingested artifact as the current run and two the other way round.
+eight pass, whichever of the two artifacts is the current run.
 `failures-not-increased`, `pattern-not-increased:tool-failure`, `pattern-not-increased:error`
 and `topology-unchanged` answer `INSUFFICIENT_EVIDENCE` in both directions. The other presets'
-rules pass with the newly ingested artifact as the current run and, `timeout` aside, are
-insufficient the other way round. `topology-unchanged:shape` passes. `diff` reports the
+rules pass in both directions. `topology-unchanged:shape` passes. `diff` reports the
 renamed execution steps (`--structure` does not), and `analyze --baseline` reports that run's
 ten steps as missing on one side and new on the other, with one more `tool-failure` match.
 

@@ -184,7 +184,7 @@ def test_query_errors_come_without_the_warning(tmp_path, monkeypatch):
         raise RuntimeError("search broke")
 
     # A failure of the rule itself is deferred like one of the matcher: a load error comes first.
-    monkeypatch.setattr(cli, "_match_may_be_invisible", fail)
+    monkeypatch.setattr(cli, "_could_be_hidden", fail)
     res = runner.invoke(app, ["query", "tool-failure", str(gap)])
     assert str(res.exception) == "search broke" and "not visible" not in res.output
     res = runner.invoke(app, ["query", "tool-failure", str(gap), str(broken)])

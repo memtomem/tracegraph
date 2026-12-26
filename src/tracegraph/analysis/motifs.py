@@ -181,10 +181,10 @@ class MotifAggregator:
             self._without_provenance += 1
         elif capture.gaps:
             self._disclosed += 1
-        if _could_be_hidden(nt, pattern, _constrained_fields=self._constrained):
+        index = build_index(nt)
+        if _could_be_hidden(nt, pattern, _index=index, _constrained_fields=self._constrained):
             self._may_hide += 1
 
-        index = build_index(nt)
         steps = index[0]
         origins = {
             (e.src, e.dst): (e.origin.value if e.origin is not None else None)
