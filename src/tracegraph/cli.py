@@ -36,14 +36,19 @@ from tracegraph._atomic_write import write_text_atomic
 from tracegraph.input_validation import json_lines, loads as load_json
 from tracegraph.analysis import PRESETS
 from tracegraph.analysis import check as regression_check
-from tracegraph.analysis.check import _could_be_hidden, _step_omitting_codes
+from tracegraph.analysis.check import _could_be_hidden
 from tracegraph.analysis.diagnose import (
     HEURISTIC_PARENT_FIDELITY_WARNING,
     MISSING_PARENT_FIDELITY_WARNING,
     AnalysisReport,
     FailureFinding,
 )
-from tracegraph.analysis.diagnose import has_heuristic_edges, has_missing_parents
+from tracegraph.analysis.diagnose import (
+    _step_omitting_codes,
+    has_heuristic_edges,
+    has_missing_parents,
+    omitted_step_warning,
+)
 from tracegraph.analysis.diagnose import analyze as build_analysis
 from tracegraph.analysis.diagnose import save_atomic as save_analysis_report
 from tracegraph.analysis import motifs
@@ -1413,6 +1418,15 @@ def _label(step) -> str:
     return f"[green]{step.seq}: {base}[/]{suffix}"
 
 
+def _print_missing_steps(nt: NormalizedTrace, *, indent: str = "") -> None:
+    """The warnings that a step is, or may be, missing from the trace; nothing without such a gap."""
+    if has_missing_parents(nt):
+        console.print(f"{indent}[yellow]⚠ {MISSING_PARENT_FIDELITY_WARNING}[/]")
+    omitted = omitted_step_warning(nt)
+    if omitted:
+        console.print(f"{indent}[yellow]⚠ {omitted}[/]")
+
+
 def _render_tree(nt: NormalizedTrace) -> None:
     children: dict[str, list[str]] = {}
     for e in nt.edges_of(EdgeType.TREE_PARENT):
@@ -1463,9 +1477,8 @@ def _render_tree(nt: NormalizedTrace) -> None:
     # any step is lossy.
     if has_heuristic_edges(nt):
         console.print(f"[yellow]⚠ {HEURISTIC_PARENT_FIDELITY_WARNING}[/]")
-    # A span kept without its missing parent is drawn like a root unless a link gives it a cause.
-    if has_missing_parents(nt):
-        console.print(f"[yellow]⚠ {MISSING_PARENT_FIDELITY_WARNING}[/]")
+    # A step whose cause is missing is drawn like a root.
+    _print_missing_steps(nt)
 
 
 _REDACT_ERRORS = (
@@ -2018,7 +2031,7 @@ def explain(
         trace = store.trace()
         steps = trace.steps_by_id()
         heuristic = has_heuristic_edges(trace)
-        missing_parents = has_missing_parents(trace)
+        may_omit = bool(_step_omitting_codes(trace))
         # An exact full-id match always wins — even when that id is also a *suffix* of a longer
         # namespaced id (e.g. "abc" vs "ns:abc"). Only fall back to suffix matching when the
         # input isn't itself a full step id, so a valid id is never rejected as "ambiguous".
@@ -2039,10 +2052,10 @@ def explain(
     console.print(f"[bold]{escape(target.name or target.kind.value)}[/] (step {target.seq}) "
                   f"\\[{target.status.value}] {escape(target.error_msg or '')}")
     if not result.chain:
-        # With a parent span missing somewhere, a step without causes need not be a root.
+        # With a step missing somewhere, one without causes need not be a root.
         console.print(
             "[dim]no recorded causes[/]"
-            if missing_parents
+            if may_omit
             else "[dim]no causes (this is a root step)[/]"
         )
     for s in result.chain:
@@ -2057,9 +2070,10 @@ def explain(
         )
     if heuristic and result.chain:
         console.print(f"\n[yellow]⚠ {HEURISTIC_PARENT_FIDELITY_WARNING}[/]")
-    # Whatever the chain holds: a missing parent can cut it short as well as empty it.
-    if missing_parents:
-        console.print(f"\n[yellow]⚠ {MISSING_PARENT_FIDELITY_WARNING}[/]")
+    # Whatever the chain holds: a missing step can cut it short as well as empty it.
+    if may_omit:
+        console.print()
+        _print_missing_steps(trace)
 
 
 @app.command()
@@ -2202,11 +2216,10 @@ def query(
                 # the rest of the match is by construction part of its causal chain, but
                 # explain() surfaces every cause including ones the pattern didn't constrain.
                 result = explain_chain(store, m.step_ids[-1], steps=steps_map)
-                missing_parents = has_missing_parents(traces_by_id[m.trace_id])
                 if not result.chain:
                     console.print(
                         "    [dim]← (no recorded causes)[/]"
-                        if missing_parents
+                        if _step_omitting_codes(traces_by_id[m.trace_id])
                         else "    [dim]← (no causes — matched effect is a root step)[/]"
                     )
                 for s in result.chain:
@@ -2229,8 +2242,7 @@ def query(
                 heuristic = has_heuristic_edges(traces_by_id[m.trace_id])
                 if heuristic and result.chain:
                     console.print(f"    [yellow]⚠ {HEURISTIC_PARENT_FIDELITY_WARNING}[/]")
-                if missing_parents:
-                    console.print(f"    [yellow]⚠ {MISSING_PARENT_FIDELITY_WARNING}[/]")
+                _print_missing_steps(traces_by_id[m.trace_id], indent="    ")
 
         n_traces = len({m.trace_id for m in matches})
         suffix = f" — truncated from {total}" if truncated else ""

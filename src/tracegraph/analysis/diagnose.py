@@ -113,6 +113,36 @@ def has_missing_parents(nt: NormalizedTrace) -> bool:
     )
 
 
+def _gap_codes(nt: NormalizedTrace) -> set[str]:
+    return {gap.code for gap in nt.trace.capture.gaps} if nt.trace.capture else set()
+
+
+def _step_omitting_codes(nt: NormalizedTrace) -> list[str]:
+    """The trace's gaps that may omit a step, a code this build does not know included."""
+    codes = _gap_codes(nt)
+    return sorted((codes & STEP_OMITTING_GAP_CODES) | (codes - CAPTURE_GAP_CODES))
+
+
+def omitted_step_warning(nt: NormalizedTrace, *, name_unknown: bool = True) -> str | None:
+    """The sentence that says a step may be missing, or ``None`` when no gap says so.
+
+    ``otlp.missing_span_parent`` is left out: ``MISSING_PARENT_FIDELITY_WARNING`` says more about
+    it. ``name_unknown=False`` counts the codes this build does not know instead of naming them,
+    for output that holds no text of the producer's choosing.
+    """
+    codes = [code for code in _step_omitting_codes(nt) if code != "otlp.missing_span_parent"]
+    if not codes:
+        return None
+    if not name_unknown:
+        known = [code for code in codes if code in CAPTURE_GAP_CODES]
+        unknown = len(codes) - len(known)
+        codes = known + ([f"{unknown} unrecognized gap code(s)"] if unknown else [])
+    return (
+        f"A step may be missing from this trace ({', '.join(codes)}); the steps, matches and "
+        "causes shown are those recorded."
+    )
+
+
 def recorded_task_markers(nt: NormalizedTrace) -> str:
     """Interrupted, scheduled and undecided-interrupt task counts, in ``inspect``'s wording.
 
@@ -852,6 +882,9 @@ def analyze(nt: NormalizedTrace, *, baseline: NormalizedTrace | None = None) -> 
             warnings.append(f"{label}: {_clause(HEURISTIC_PARENT_FIDELITY_WARNING)}")
         if has_missing_parents(trace):
             warnings.append(f"{label}: {_clause(MISSING_PARENT_FIDELITY_WARNING)}")
+        omitted = omitted_step_warning(trace)
+        if omitted:
+            warnings.append(f"{label}: {_clause(omitted)}")
         markers = recorded_task_markers(trace)
         if markers:
             warnings.append(f"{label}: recorded task markers: {markers}; {TRACE_STATUS_SCOPE}.")

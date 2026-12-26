@@ -16,6 +16,7 @@ from tracegraph.analysis.diagnose import (
     TRACE_STATUS_SCOPE,
     has_heuristic_edges,
     has_missing_parents,
+    omitted_step_warning,
     pattern_findings,
     recorded_task_markers,
 )
@@ -216,6 +217,10 @@ def build_incident_memo(
         disclosures.append(HEURISTIC_PARENT_FIDELITY_WARNING)
     if has_missing_parents(nt):
         disclosures.append(MISSING_PARENT_FIDELITY_WARNING)
+    # An unknown code is text the producer chose, which this memo never holds.
+    omitted = omitted_step_warning(nt, name_unknown=False)
+    if omitted:
+        disclosures.append(omitted)
 
     lines.append("## Fidelity Disclosures")
     for d in disclosures:

@@ -19,6 +19,14 @@ explicitly.
   `FAIL` answers do not change. The example LangGraph run without a failure, compared with itself,
   passes for all nine presets, where five were insufficient. "May hide matches" in `summarize`
   can go down. (#243)
+- **`inspect`, `explain`, `query --explain`, `analyze` and the incident memo say that a step may be
+  missing for every capture gap that means it.** They all reported only spans kept without a
+  missing parent (`otlp.missing_span_parent`), though six other codes, and any code a newer release
+  may add, can leave `check` with `INSUFFICIENT_EVIDENCE` for the same reason. One more line now
+  names those, in the `warnings` of `analyze --json-out` too. The memo counts codes it does not
+  know instead of naming them. On such a trace, `explain` and `query --explain` say "no recorded
+  causes" where they called the step a root. Output for other traces and exit codes are
+  unchanged. (#242)
 
 ## 0.12.0 - 2026-12-26
 
