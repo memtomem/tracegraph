@@ -96,7 +96,9 @@ def test_the_cli_refuses_the_same_text(tmp_path):
     source.write_text(with_key(ARTIFACT, "ignored", nested(OVER_CAP)))
     result = CliRunner().invoke(cli.app, ["analyze", str(source)])
     assert result.exit_code == 2, result.output
-    assert "nesting too deep" in result.output
+    # The message follows the file's path in a box that wraps, so the path's length decides
+    # where the message breaks: join the lines before looking for the phrase.
+    assert "JSON nesting too deep" in " ".join(result.output.replace("│", " ").split())
 
 
 def test_phoenix_cli_output_is_capped(monkeypatch):
