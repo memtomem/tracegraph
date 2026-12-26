@@ -564,8 +564,8 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
   승인된 `claude_code.tool.blocked_on_user` span만 있고 `claude_code.tool` span과 execution span이 없어서,
   그 호출이 실행됐는지 trace로는 알 수 없습니다. Claude Code가 그 span을 빼는 이유는 확인되지 않았습니다.
   그런 span이 있는 trace는 전과 같이 불완전한 export로 거부되며, `ingest-otlp`·`analyze`·`check`에
-  `--allow-missing-parents`를 주면 읽습니다. 다만 그런 span이 `parentSpanId`와
-  `parent_span_id`를 둘 다 채웠으면 옵션을 줘도 거부합니다. 읽을 때는:
+  `--allow-missing-parents`를 주면 읽습니다. 다만 `parentSpanId`와 `parent_span_id`를
+  둘 다 채운 span에서 `parentSpanId`가 가리키는 parent가 없으면 옵션을 줘도 거부합니다. 읽을 때는:
   - 그 span은 parent 없이 남습니다. 대신하는 edge를 만들지 않으므로, span link가 원인을 주지 않는 한 root
     옆에 따로 섭니다.
   - trace에 `otlp.missing_span_parent` gap이 그런 span 수만큼 기록되고,
@@ -619,8 +619,8 @@ Python matcher로 실행하고, stderr에 `LadybugDB does not run patterns with 
 predicates` 안내를 출력합니다. 결과는 같습니다. gap이 있으면 LadybugDB가 그 범위 안의 인과
 경로를 모두 열거하는데, step마다 원인이 여럿이면 경로 수가 지수적으로 늘기 때문입니다.
 
-LadybugDB는 짝이 없는 서로게이트 문자(JSON `"\ud800"`)를 저장할 수 없습니다. 이름·id·시각·source kind·오류 메시지에 이 문자가
-있는 artifact는 거부하며(exit 2), 디렉터리 안에 하나만 있어도 건너뛰지 않고 명령 전체가
+LadybugDB는 짝이 없는 서로게이트 문자(JSON `"\ud800"`)를 저장할 수 없습니다. step의 이름·id·`ts`·오류 메시지나 trace의 id·source kind에
+이 문자가 있는 artifact는 거부하며(exit 2), 디렉터리 안에 하나만 있어도 건너뛰지 않고 명령 전체가
 실패합니다. 기본 백엔드는 이런 artifact도 읽습니다.
 
 ## 리뷰 후보·인시던트 메모 내보내기

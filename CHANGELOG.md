@@ -21,10 +21,10 @@ Compared with 0.11.0 on the same input:
     U+2028 or a form feed (#225). Write one record per line.
 - **An OTLP span with an empty `parentSpanId` and a value in `parent_span_id`, or a Phoenix span
   with the same in `parent_id` and `parentId`, is read with that parent** (#238). It was read
-  without one. The artifact then has other edges and another `artifact_digest`, so ingest both
-  sides again before comparing. On the same two exports, `check --rule topology-unchanged:shape`
-  can go from `PASS` to `FAIL`. A parent that is missing, malformed or part of a cycle now
-  refuses the trace. The other way round, an OTLP trace refused because `graph.node.parent_id`
+  without one. The artifact can then have other edges and another `artifact_digest`, so ingest
+  both sides again before comparing. On the same two exports, `check --rule topology-unchanged:shape`
+  can go from `PASS` to `FAIL`. A trace can also be refused now, because that parent
+  is missing, malformed or part of a cycle. The other way round, an OTLP trace refused because `graph.node.parent_id`
   could not be resolved can now be read, with this parent in its place.
 - **`analyze --baseline` can report a token or cost delta where it reported none** (#235). A
   token total outside signed 64 bits, and any delta that needs it, is unavailable (#216).
@@ -64,8 +64,8 @@ Compared with 0.11.0 on the same input:
   `INSUFFICIENT_EVIDENCE`. `analyze --baseline` refuses to compare (exit 2) when either side
   carries the gap and points to `check`; the library raises `ValueError`. A trace in which any
   span declares `graph.node.parent_id` is still refused, because with a span missing a node
-  id no longer names one span. So is one in which a span that names a missing parent fills both
-  `parentSpanId` and `parent_span_id`. The option does nothing on an artifact, where every reader goes
+  id no longer names one span. So is one in which a span fills both `parentSpanId` and
+  `parent_span_id` and the parent that `parentSpanId` names is missing. The option does nothing on an artifact, where every reader goes
   by the gap the artifact records, and a Phoenix export is refused as before. The artifact schema
   version is unchanged; an older `check` or `summarize` reads the new code as a gap that may
   hide anything, while an older `analyze` compares such an artifact without a warning.
