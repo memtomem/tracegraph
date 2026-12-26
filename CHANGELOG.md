@@ -10,6 +10,14 @@ explicitly.
 
 ### Changed
 
+- **`analyze --baseline` gives no pattern count, token, cost or duration difference when a step may be
+  missing from either trace.** A step lost from the export used to read as a fixed failure or as
+  saved tokens. The text says "unavailable"; in the JSON report `metric_deltas` holds `null` and
+  `pattern_count_deltas` is empty, so **a script that reads a preset from it must allow for a missing
+  key**. Topology and behavior changes are still listed, marked as covering the recorded steps
+  only. This applies to every capture gap that means a step may be missing, and to codes this
+  version does not know; `otlp.missing_span_parent` is refused as before. The report schema version
+  and exit codes do not change. (#256)
 - **`check` and `summarize` treat a match as possibly hidden only when one could exist.** An
   unknown kind, name, status or message used to count when it could satisfy one step of a preset,
   even if no recorded step could satisfy another. It now counts only on a causal path that would

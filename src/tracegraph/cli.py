@@ -904,7 +904,10 @@ def _render_analysis(
 
     if report.comparison:
         comparison = report.comparison
-        console.print("\n[bold]Compared with baseline[/]")
+        # The map holds every automatic preset, zeros included, unless a step may be missing.
+        incomplete = not comparison.pattern_count_deltas
+        scope = " (recorded steps only)" if incomplete else ""
+        console.print(f"\n[bold]Compared with baseline{scope}[/]")
         topology = "identical" if comparison.topology_identical else "changed"
         console.print(f"  topology: {topology}")
         for change in comparison.behavior_changes:
@@ -915,6 +918,8 @@ def _render_analysis(
         deltas = ", ".join(
             f"{key}={value:+}" for key, value in comparison.pattern_count_deltas.items() if value
         )
+        if incomplete:
+            deltas = "unavailable"
         if deltas:
             console.print(f"  pattern deltas: {deltas}")
         metric_deltas = comparison.metric_deltas

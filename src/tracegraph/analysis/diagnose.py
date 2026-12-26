@@ -51,6 +51,8 @@ _SUMMED_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens", "total_c
 #: Token totals outside this are withheld. Python refuses to write out an integer past a digit
 #: limit, so counts that each load can have a sum, or a delta, that the report cannot hold.
 _INT64 = range(-(2**63), 2**63)
+#: The keys of ``metric_deltas``, always all present: ``None`` is "unavailable".
+_DELTA_FIELDS = ("wall_duration_ms", *_SUMMED_FIELDS)
 _USAGE_FIELDS = (*_SUMMED_FIELDS, "prompt_cost", "completion_cost", "cost_currency")
 #: Gaps under which a trace cannot be shown to carry usage on model-call steps only. For the
 #: unreadable values the adapter drops the value and the gap does not say which step sent it.
@@ -247,6 +249,7 @@ class ComparisonSummary(BaseModel):
     topology_identical: bool
     topology_changes: list[str]
     behavior_changes: list[BehaviorChange]
+    #: Every automatic preset, zeros included; empty when a step may be missing from either side.
     pattern_count_deltas: dict[str, int]
     metric_deltas: dict[str, float | int | str | None]
 
@@ -740,6 +743,41 @@ def _comparison(
                 )
             )
 
+    bm, baseline_notes, baseline_complete = _metrics_with_notes(baseline)
+    cm = current_metrics
+    if notes is None:
+        notes = []
+    notes.extend(f"baseline: {note}" for note in baseline_notes)
+    current_cost, baseline_cost = cm.total_cost, bm.total_cost
+    currencies_differ = current_cost is not None and baseline_cost is not None and (
+        bm.cost_currency is None or bm.cost_currency != cm.cost_currency
+    )
+    if currencies_differ:
+        notes.append(
+            "total_cost delta unavailable: the two runs report different or unknown "
+            "currencies, and costs are never converted."
+        )
+    incomplete = [
+        label for label, side in (("current", current), ("baseline", baseline)) if _step_omitting_codes(side)
+    ]
+    if incomplete:
+        # A missing step has unknown failures, usage and times, so no difference of counts or
+        # totals holds. The other fields have no way to say "unknown"; the note qualifies them.
+        notes.append(
+            "pattern count and metric deltas unavailable: a step may be missing from the "
+            f"{' and the '.join(incomplete)} trace, so a difference may only show what was not "
+            "recorded. Topology and behavior changes compare the recorded steps; a step shown as "
+            "missing or changed may be neither."
+        )
+        return ComparisonSummary(
+            baseline_digest=_digest(baseline),
+            topology_identical=structural.identical,
+            topology_changes=structural.changes,
+            behavior_changes=changes,
+            pattern_count_deltas={},
+            metric_deltas=dict.fromkeys(_DELTA_FIELDS),
+        )
+
     before_patterns = pattern_findings(baseline)
     after_patterns = current_patterns
     pattern_ids = set(_AUTO_PRESETS)
@@ -748,11 +786,6 @@ def _comparison(
         - sum(item.pattern_id == name for item in before_patterns)
         for name in sorted(pattern_ids)
     }
-    bm, baseline_notes, baseline_complete = _metrics_with_notes(baseline)
-    cm = current_metrics
-    if notes is None:
-        notes = []
-    notes.extend(f"baseline: {note}" for note in baseline_notes)
     # A delta between two lower bounds is not a lower bound on the delta. If either side
     # missed work, it could be larger than the difference, so the number would be wrong in
     # magnitude and possibly in sign. Withhold it and say why; disclosing the inputs'
@@ -777,15 +810,12 @@ def _comparison(
         return False
 
     cost_delta: str | None = None
-    current_cost, baseline_cost = cm.total_cost, bm.total_cost
-    if current_cost is not None and baseline_cost is not None and (
-        bm.cost_currency is None or bm.cost_currency != cm.cost_currency
+    if (
+        not currencies_differ
+        and covered("total_cost")
+        and current_cost is not None
+        and baseline_cost is not None
     ):
-        notes.append(
-            "total_cost delta unavailable: the two runs report different or unknown "
-            "currencies, and costs are never converted."
-        )
-    elif covered("total_cost") and current_cost is not None and baseline_cost is not None:
         try:
             with localcontext(_COST_CONTEXT):
                 delta = Decimal(current_cost) - Decimal(baseline_cost)
@@ -839,8 +869,8 @@ def analyze(nt: NormalizedTrace, *, baseline: NormalizedTrace | None = None) -> 
         validate_structure(baseline)
         for label, side in (("current", nt), ("baseline", baseline)):
             if has_missing_parents(side):
-                # Topology, behavior changes and every delta assume both sides hold all their
-                # steps, and none of those fields can say "unknown".
+                # Here a step is known to be missing, not only possibly so. Topology and behavior
+                # changes assume both sides hold all their steps and cannot say "unknown".
                 raise ValueError(
                     f"the {label} trace was read with a parent span missing from the export "
                     "(otlp.missing_span_parent), so at least one of its steps is missing and "
