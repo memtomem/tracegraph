@@ -223,6 +223,30 @@ def test_a_failed_comparison_uses_the_file_the_output_path_opens(tmp_path, monke
         os.close(fd)
 
 
+@macos_only
+def test_discovery_refuses_a_pipe_descriptor_misreported_as_a_symlink(monkeypatch):
+    # A pipe has no file identity, so --out must be recognised by its resolved path alone.
+    read, write = os.pipe()
+    second = os.dup(read)
+    nodes = {f"/dev/fd/{fd}" for fd in (read, second)}
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        found = real(path, *args, **kwargs)
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) in nodes:
+            return os.stat_result((stat.S_IFLNK | 0o755, *found[1:]))
+        return found
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    try:
+        for out in (read, second):
+            with pytest.raises(typer.BadParameter, match=REFUSED):
+                cli_mod._discover_artifacts([Path(f"/dev/fd/{read}")], exclude=Path(f"/dev/fd/{out}"))
+    finally:
+        for fd in (read, write, second):
+            os.close(fd)
+
+
 @needs_dev_fd
 def test_a_failed_comparison_of_two_pipe_descriptors_is_still_refused(monkeypatch):
     # A pipe has no file identity to fall back on. Linux refuses before samefile is reached.

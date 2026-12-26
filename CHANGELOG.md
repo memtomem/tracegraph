@@ -42,8 +42,8 @@ explicitly.
   `/dev/stdin` or `/dev/fd/3`, e.g. `tracegraph analyze /dev/stdin --json-out input.json <
   input.json`. While other processes look up `/dev/fd`, macOS can fail or misreport `stat` on such
   a path. The check that refuses to write over an input could then miss it (seen on Python 3.12)
-  or refuse a valid command with `cannot resolve a path` (3.12 and 3.14). It now also asks the
-  open descriptor. Linux was not affected. (#253)
+  or refuse a valid command with `cannot resolve a path`. It now also asks the open descriptor.
+  Linux was not affected. (#253)
 
 ## 0.12.0 - 2026-12-26
 

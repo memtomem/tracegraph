@@ -1007,7 +1007,7 @@ def _resolves_to(path: Path, target: Path | None) -> bool:
     if ident is not None and ident == _file_identity(target):
         return True
     try:
-        return path.resolve() == target or (
+        return _resolved(path) == target or (
             path.exists() and target.exists() and path.samefile(target)
         )
     except (OSError, RuntimeError):
