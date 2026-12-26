@@ -418,8 +418,7 @@ Phoenix pipeline은 정상 관찰 데이터를 받고, tracegraph pipeline은 bo
 
 내 컴퓨터에서 Claude Code trace를 모아 실패한 도구 호출을 찾는 순서입니다. 출력 예시와 각 단계의 이유는
 [Claude Code quick start](claude-code-quick-start.md)(영문)에 있습니다. Docker, 이 저장소의 체크아웃,
-0.11.0보다 새로운 tracegraph가 필요합니다. PyPI에 새 버전이 나오기 전에는 체크아웃에서
-`uv run tracegraph`로 실행하세요. macOS의 Docker Desktop에서 확인한 절차입니다.
+tracegraph 0.12.0 이상이 필요합니다. macOS의 Docker Desktop에서 확인한 절차입니다.
 
 **1. Collector를 켭니다.** Claude Code가 보내는 모든 span에는 이메일 주소와 계정·조직·세션 id가 들어
 있습니다. 이 설정은 그것을 디스크에 쓰기 전에 버리고 tracegraph가 읽는 속성만 남깁니다. 저장소 루트에서

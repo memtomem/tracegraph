@@ -10,8 +10,7 @@ Claude Code calls its trace export beta
 send something else.
 
 You need Docker, a checkout of this repository for the Collector configuration, and tracegraph
-newer than 0.11.0. Until PyPI has one, run `uv run tracegraph` from the checkout wherever this
-page says `tracegraph`.
+0.12.0 or later.
 
 ## 1. Start a Collector
 

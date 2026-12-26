@@ -6,7 +6,30 @@ The **artifact** schema version and the **report**/**review-candidate** JSON sch
 separate contracts from this version number; changes to any of them are called out
 explicitly.
 
-## Unreleased
+## 0.12.0 - 2026-12-26
+
+### Before you upgrade
+
+Compared with 0.11.0 on the same input:
+
+- **Some files that were read are now refused.** A JSON object that repeats a key (#231), and an
+  OTLP object with both spellings of a container, such as `resourceSpans` and `resource_spans`
+  (#222). `ingest-otlp`, `analyze` and `check` exit 2. In both cases 0.11.0 read one of the
+  two values and dropped the other without a message.
+- **A span with an empty `parentSpanId` and a filled `parent_span_id` can gain a parent** (#238).
+  Its artifact then has other edges and another `artifact_digest`, so ingest both sides again
+  before comparing. If the named parent is not in the export, the trace is refused.
+- **`analyze --baseline` can report a token or cost delta where it reported none** (#235), and a
+  token total outside signed 64 bits is unavailable, with or without a baseline (#216).
+- **`query` and `diff` can write a warning to stderr** (#230). Standard output and exit codes are
+  the same, so this matters only to a script that treats any stderr output as an error.
+- **`--backend ladybug` exits 2 on a lone surrogate, where it exited 1** (#215), and
+  `LadybugStore.from_trace` raises `ValueError`, where it raised `RuntimeError`.
+- **`analyze --baseline` refuses an artifact that records `otlp.missing_span_parent`** (exit 2).
+  Only `--allow-missing-parents` records that gap. 0.11.0 reads such an artifact, but its
+  `analyze` does not say that a step is missing.
+- **`OTLPSpanAdapter.from_json` no longer reads JSON Lines given as `bytes`**; it raises
+  `TypeError` (#225). Decode the bytes first: the declared type is `str`.
 
 ### Added
 
