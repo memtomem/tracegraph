@@ -75,7 +75,10 @@ def _random_trace(rng, preset):
             kind, status = wanted.kind or kind, wanted.status or status
             name = next((n for n in NAMES if wanted.name_prefix and n.startswith(wanted.name_prefix)), name)
         unknown = [field for field in ("kind", "name") if rng.random() < 0.25]
-        steps.append((f"s{i}", kind, name, status, unknown))
+        message = rng.choice(["boom", TIMEOUT]) if status is ERROR else None
+        if status is ERROR and rng.random() < 0.25:
+            unknown = sorted([*unknown, "error_msg"])
+        steps.append((f"s{i}", kind, rng.choice([name] * 9 + [None]), status, unknown, message))
     edges = [(f"s{j}", f"s{i}") for j in range(len(steps)) for i in range(j)
              if rng.random() < (0.8 if i == j - 1 else 0.3)]
     return _trace("t", steps, edges)
@@ -110,6 +113,14 @@ def test_an_unknown_step_off_the_path_of_a_confirmed_retry_is_not_counted():
     nt = _trace("t", [*retry, ("s3", TOOL, "a", UNSET)], [*EDGE, ("s2", "s1")])
     assert find_matches(nt, PRESETS["tool-retry-failure"])
     assert _one(_run(nt, nt, pattern("tool-retry-failure"))) == "PASS"
+
+
+@pytest.mark.parametrize(("hops", "counted"), [(30, True), (31, False)])
+def test_a_possible_match_keeps_the_presets_hop_limit(hops, counted):
+    between = [(f"s{i}", CHAIN, "loop", OK) for i in range(1, hops)]
+    steps = [("s0", TOOL, "a", OK), *between, (f"s{hops}", TOOL, None, ERROR)]
+    nt = _trace("t", steps, [(f"s{i}", f"s{i - 1}") for i in range(1, hops + 1)])
+    assert _could_be_hidden(nt, PRESETS["tool-retry-failure-near"]) is counted
 
 
 def test_a_possible_match_beside_a_confirmed_one_is_counted():
