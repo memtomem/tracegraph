@@ -312,7 +312,9 @@ retry marker and the endpoint must name the same tool. This strict pattern is re
 The generic matcher still supports gaps and back-references. With `--backend ladybug`, only
 patterns without a gap and of at most six predicates run as Cypher; every other pattern runs
 on the Python matcher, with the same results. A gap makes LadybugDB enumerate every causal
-path within it, which grows exponentially once steps have several causes.
+path within it, which grows exponentially once steps have several causes. LadybugDB cannot
+store a lone surrogate (JSON `"\ud800"`), so an artifact with one in a text field is refused
+(exit 2, also inside a directory); the default backend reads it.
 
 Every shipped preset has a stable `pattern_id` and positive integer `pattern_version`, shown
 as `pattern-id@vN` by `presets` and `query`. Increment the version when match semantics or
