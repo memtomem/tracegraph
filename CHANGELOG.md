@@ -35,6 +35,13 @@ explicitly.
   version is unchanged; an older `check` or `summarize` reads the new code as a gap that may
   hide anything, while an older `analyze` compares such an artifact without a warning.
 
+- **A Claude Code quick start and a Collector configuration for it.**
+  `docs/claude-code-quick-start.md` goes from no telemetry to the failed tool call, and says how to
+  stop. `examples/otel-collector-claude-code.yaml` drops the e-mail address and the account,
+  organization and session ids Claude Code puts on every span, and keeps what tracegraph reads:
+  for one day of real exports (885 traces) every artifact was byte-identical to the one made
+  without the filter.
+
 ### Changed
 
 - **The documentation no longer says that a refused Claude Code trace is a prompt still
