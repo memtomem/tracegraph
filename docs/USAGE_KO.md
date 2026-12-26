@@ -845,7 +845,8 @@ OTLP export에서 다시 `ingest`하세요.
 다만 `no matches`는 기록된 것 안에 없다는 뜻입니다. 매치가 하나도 없을 때, 보이지 않는 매치가 있을 수 있는
 trace가 있으면 그 수를 stderr로 알립니다. step이나 실패가 빠졌을 수 있거나, 패턴이 읽는 값을 알 수 없는
 경우입니다(예: `--redact-errors`로 읽은 trace에 `timeout`). exit code는 그대로 1입니다. 매치가 하나라도 있으면
-나머지 trace에 대해서는 알리지 않고, 원인 edge에 관한 gap도 알리지 않습니다. 이런 점까지 판정에 넣으려면 `check`를 쓰세요.
+나머지 trace에 대해서는 알리지 않습니다. 기록된 step 사이의 원인 edge에 관한 gap(예:
+`otlp.graph_parent_fallback`)은 매치가 없을 때도 알리지 않습니다. 이런 점까지 판정에 넣으려면 `check`를 쓰세요.
 
 ### `--backend ladybug`가 동작하지 않습니다
 

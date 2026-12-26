@@ -38,7 +38,7 @@ from tracegraph.analysis.patterns import (
     StepPredicate,
     build_index,
     find_matches,
-    iter_matches,
+    has_match,
 )
 from tracegraph.model import (
     CAPTURE_GAP_CODES,
@@ -343,8 +343,10 @@ def _possible_patterns(pattern: PathPattern) -> Iterator[PathPattern]:
 
     A back-reference holds either between the names as recorded, which the matcher compares, or
     because one of the two names is unknown. Those are separate patterns, so that a trace of many
-    distinct names is not walked pair by pair. The latter drop every back-reference: with more
-    than one, which no preset has, they could match too much but not too little.
+    distinct names is not walked pair by pair. The latter drop every back-reference and do not
+    ask whether one name could satisfy both predicates. With several back-references, or one to
+    a predicate that also sets a name, neither of which a preset has, they could match too much
+    but not too little.
     """
     preds = [_Possible(**vars(pred)) for pred in pattern.steps]
     yield PathPattern(tuple(preds))
@@ -368,10 +370,7 @@ def _match_may_be_invisible(nt: NormalizedTrace, pattern: PathPattern) -> bool:
     if _gap_hides(nt, _MAY_HIDE_FAILURES):
         return True
     index = build_index(nt)
-    return any(
-        next(iter_matches(nt, possible, index=index), None) is not None
-        for possible in _possible_patterns(pattern)
-    )
+    return any(has_match(nt, possible, index=index) for possible in _possible_patterns(pattern))
 
 
 # --- context and preconditions ---------------------------------------------------------------

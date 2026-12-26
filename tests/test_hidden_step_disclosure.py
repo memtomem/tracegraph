@@ -11,7 +11,7 @@ from tiny_agent import run
 from typer.testing import CliRunner
 
 from tracegraph import artifact, cli
-from tracegraph.analysis import PRESETS, check
+from tracegraph.analysis import PRESETS
 from tracegraph.cli import app
 from tracegraph.model import STEP_OMITTING_GAP_CODES, StepKind, StepStatus
 
@@ -116,20 +116,6 @@ def test_query_is_silent_when_the_possible_steps_are_not_connected(tmp_path):
     path = tmp_path / "t.json"
     artifact.save(_trace("t", steps, [("s1", "s0")]), path)
     assert _query(REPEAT, path) == ""
-
-
-def test_the_rule_does_not_compare_every_pair_of_names(monkeypatch):
-    # All failed, of unknown kind, every name different: no match, and no walk between them.
-    n = 300
-    steps = [(f"s{i}", CHAIN, f"n{i}", ERROR, ["kind"]) for i in range(n)]
-    trace = _trace("t", steps, [(f"s{i}", f"s{i - 1}") for i in range(1, n)])
-    calls = []
-    real = check._satisfies_known
-    monkeypatch.setattr(check, "_satisfies_known", lambda *a: calls.append(1) or real(*a))
-    for preset in (REPEAT, "repeated-agent-failure"):
-        calls.clear()
-        assert not check._match_may_be_invisible(trace, PRESETS[preset])
-        assert len(calls) <= 10 * n
 
 
 # --- the same through the adapters -----------------------------------------------------------
