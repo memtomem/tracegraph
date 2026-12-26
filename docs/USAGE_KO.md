@@ -157,6 +157,9 @@ uv run tracegraph diff A.json B.json
 결과가 다르면 `NOT IDENTICAL`과 함께 어디서 갈라졌는지 보여 줍니다. 이 명령은
 구조가 다를 때 exit code `1`로 종료하므로 CI에서 회귀 감지용으로 쓰기 좋습니다.
 
+판정은 기록된 step만 다룹니다. step이 빠졌을 수 있는 실행이 있으면 어느 쪽인지와 그 이유(capture gap)를 stderr로
+알리며, exit code는 바뀌지 않습니다. 빠진 step까지 고려해 판정하려면 `check`를 쓰세요.
+
 label은 무시하고 topology만 비교하려면 `--structure`를 붙입니다.
 
 ```bash
@@ -837,6 +840,11 @@ OTLP export에서 다시 `ingest`하세요.
 
 에러가 아니라 "매치가 없다"는 의미입니다. CI에서 "특정 실패 패턴이 없어야 한다"는
 조건을 확인할 때 이 동작을 활용할 수 있습니다.
+
+다만 `no matches`는 기록된 것 안에 없다는 뜻입니다. 매치가 하나도 없을 때, 보이지 않는 매치가 있을 수 있는
+trace가 있으면 그 수를 stderr로 알립니다. step이나 실패가 빠졌을 수 있거나, 패턴이 읽는 값을 알 수 없는
+경우입니다(예: `--redact-errors`로 읽은 trace에 `timeout`). exit code는 그대로 1입니다. 매치가 하나라도 있으면
+나머지 trace에 대해서는 알리지 않습니다. 이 점까지 판정에 넣으려면 `check`를 쓰세요.
 
 ### `--backend ladybug`가 동작하지 않습니다
 

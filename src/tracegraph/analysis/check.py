@@ -225,6 +225,12 @@ def _gap_hides(nt: NormalizedTrace, effect: frozenset[str]) -> bool:
     return bool(codes & effect) or bool(codes - CAPTURE_GAP_CODES)
 
 
+def _step_omitting_codes(nt: NormalizedTrace) -> list[str]:
+    """The trace's gaps that may omit a step, a code this build does not know included."""
+    codes = _gap_codes(nt)
+    return sorted((codes & _MAY_OMIT_STEPS) | (codes - CAPTURE_GAP_CODES))
+
+
 def _signature_known(step: Step) -> bool:
     return _known(step, "kind") and _known(step, "name")
 
@@ -312,6 +318,23 @@ def _could_be_hidden(
             if unknown and _satisfies_known(pred, step):
                 return True
     return False
+
+
+def _match_may_be_invisible(
+    nt: NormalizedTrace, pattern: PathPattern, constrained: list[set[str]]
+) -> bool:
+    """Whether "no match" on this trace may be wrong: what ``query`` discloses.
+
+    Narrower than :func:`_could_be_hidden`, which looks at each predicate alone. When no gap may
+    hide a step or a failure, a match needs a recorded step for every predicate, so one that no
+    step can satisfy rules it out. Without that, a LangGraph run with no failure would count,
+    because its loop checkpoints have no known kind or name.
+    """
+    if _gap_hides(nt, _MAY_HIDE_FAILURES):
+        return True
+    return _could_be_hidden(nt, pattern, _constrained_fields=constrained) and all(
+        any(_satisfies_known(pred, step) for step in nt.steps) for pred in pattern.steps
+    )
 
 
 # --- context and preconditions ---------------------------------------------------------------
@@ -550,7 +573,7 @@ def _topology_rule(
     if current.trace.schedule_graph != baseline.trace.schedule_graph:
         reasons.append("the traces were read against different compiled graphs")
     for label, nt in (("current", current), ("baseline", baseline)):
-        if _gap_hides(nt, _MAY_OMIT_STEPS):
+        if _step_omitting_codes(nt):
             reasons.append(f"{label}: some steps may be missing from the artifact")
     if compare == "labels":
         for label, nt in (("current", current), ("baseline", baseline)):

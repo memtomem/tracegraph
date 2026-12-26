@@ -304,6 +304,13 @@ retry: search → retry:search → search
 1 match(es) across 1 trace(s)
 ```
 
+`no matches` and `IDENTICAL` are about the steps that were recorded, and the exit code follows them.
+When nothing matched, `query` says on stderr how many of the traces searched may hold a match that
+is not visible: a step or a failure may be missing, or a value the pattern reads is unknown, as the
+message is for `timeout` after `--redact-errors`. When something matched it says nothing about the
+traces that did not. `diff` names on stderr a run that may be missing a step, with the capture gap
+that says so. `check` is the command whose verdict and exit code take this into account.
+
 The official `tool-retry-failure@v2` matches three consecutive causal steps:
 `TOOL X → CHAIN retry:* → TOOL X (ERROR)`. The producer must supply the explicit
 retry marker and the endpoint must name the same tool. This strict pattern is review-exportable.
