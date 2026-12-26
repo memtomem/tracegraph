@@ -512,9 +512,9 @@ What the exports measured look like, and what follows from it:
   - the span is kept without that parent. No edge is put in its place, so it stands beside
     the root unless a span link gives it a cause;
   - the trace records `otlp.missing_span_parent`, counted per such span, and `inspect`,
-    `explain`, `analyze` and the incident memo say that a step is missing. Which steps lost a
-    parent is not recorded, and a duration is a lower bound. `diff`, and `query` when nothing
-    matched, say that a step may be missing;
+    `explain`, `query --explain`, `analyze` and the incident memo say that a step is missing.
+    Which steps lost a parent is not recorded, and a duration is a lower bound. `diff`, and
+    `query` when nothing matched, say that a step may be missing;
   - `check` gives `INSUFFICIENT_EVIDENCE` for every rule the missing step could change;
   - `analyze --baseline` refuses the comparison (exit 2) when either side has the gap, and
     points to `check`;

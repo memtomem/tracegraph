@@ -74,6 +74,11 @@ explicitly.
 
 ### Fixed
 
+- **An empty `parentSpanId` no longer hides the parent that `parent_span_id` names.** The span was
+  read as having no parent, without a message. An empty spelling is now skipped as `null` is, so
+  the other one gives the parent. If that parent is missing the trace is refused, or the gap is
+  recorded with `--allow-missing-parents`, and a malformed one is refused. The same holds for
+  `parent_id` and `parentId` in a Phoenix export, where a missing parent is always refused. (#238)
 - **An OTLP JSON Lines export of several records with U+2028, U+2029 or U+0085 inside a string
   is read.** `ingest-otlp`, `analyze` and `check` broke lines at those characters, which JSON
   allows unescaped in a string, and refused the whole file as "not valid JSON". Records are now
@@ -91,6 +96,12 @@ explicitly.
   1, and a directory input skips it with a warning or fails with `--strict`. Output from the
   Phoenix CLI is refused as invalid JSON. The library's text and file readers raise
   `ValueError`. Objects the caller already decoded cannot be checked. (#231)
+- **`analyze` no longer ends in a traceback when token counts add up to a very long number.**
+  Python refuses to write out an integer of more than 4300 digits, so counts that could each be
+  read could have a sum, or a `--baseline` delta, that the report could not hold. A token total
+  outside the signed 64-bit range is now "unavailable" with a warning, as is any delta that
+  needs it. That includes a single count past the range, which was printed in full before.
+  What `ingest-otlp` writes is unchanged. (#216)
 
 ## 0.11.0 - 2026-12-25
 

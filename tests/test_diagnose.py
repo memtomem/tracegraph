@@ -3,13 +3,17 @@
 from decimal import Decimal
 import json
 from pathlib import Path
+import sys
 
 import pytest
 
 from jsonschema import Draft202012Validator
+from typer.testing import CliRunner
 
+from tracegraph import artifact
 from tracegraph.analysis import diagnose
 from tracegraph.analysis.diagnose import analyze, dumps
+from tracegraph.cli import app
 from tracegraph.model import (
     MAX_COST_CHARS,
     CausalFidelity,
@@ -293,6 +297,91 @@ def test_partial_end_timestamp_coverage_is_disclosed():
     assert disclosure is not None, report.warnings
     assert "reported an end" in disclosure, disclosure
     assert "usable start" not in disclosure, disclosure
+
+
+TOKEN_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
+#: The longest count that can be read from or written as text. 4300 digits unless the interpreter
+#: was started with another limit; with none, the sums below are long but do not raise.
+LONGEST_COUNT = 10 ** (sys.get_int_max_str_digits() or 4300) - 1
+
+
+def _counted(trace_id, *counts, field="total_tokens"):
+    nt = _trace(trace_id, StepStatus.OK)
+    for step, count in zip(nt.steps, counts, strict=True):
+        step.evidence = StepEvidence(**{field: count})
+    return nt
+
+
+def _withheld(field, prefix=""):
+    return (
+        f"{prefix}{field} unavailable: the sum of the reported counts does not fit in a "
+        "signed 64-bit integer."
+    )
+
+
+@pytest.mark.parametrize("field", TOKEN_FIELDS)
+@pytest.mark.parametrize("edge, step", [(2**63 - 1, 1), (-(2**63), -1)])
+def test_a_token_sum_outside_signed_64_bits_is_withheld(field, edge, step):
+    report = analyze(_counted("edge", edge - step, step, 0, field=field))
+    assert getattr(report.metrics, field) == edge
+    assert _withheld(field) not in report.warnings
+
+    report = analyze(_counted("past", edge, step, 0, field=field))
+    assert getattr(report.metrics, field) is None
+    assert report.warnings.count(_withheld(field)) == 1
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_token_sum_too_long_to_write_out_is_withheld(sign):
+    """Each count can be written as text but their sum cannot, so writing the report raised."""
+    nt = _counted("long-sum", sign * LONGEST_COUNT, sign, 0)
+    report = analyze(artifact.loads(artifact.dumps(nt)))
+    assert json.loads(dumps(report))["metrics"]["total_tokens"] is None
+    assert _withheld("total_tokens") in report.warnings
+
+
+def test_analyze_reads_inputs_whose_token_sum_is_too_long(tmp_path):
+    """The same through the CLI, from an OTLP export and from an artifact."""
+    spans = [
+        {
+            "traceId": "1" * 32,
+            "spanId": f"{index:016x}",
+            "name": f"call-{index}",
+            "attributes": [
+                {"key": "openinference.span.kind", "value": {"stringValue": "LLM"}},
+                {"key": "llm.token_count.total", "value": {"stringValue": str(count)}},
+            ],
+        }
+        for index, count in enumerate((LONGEST_COUNT, 1), start=1)
+    ]
+    export = tmp_path / "export.json"
+    export.write_text(json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}))
+    saved = tmp_path / "artifact.json"
+    saved.write_text(artifact.dumps(_counted("long-sum", LONGEST_COUNT, 1, 0)))
+    for source in (export, saved):
+        out = tmp_path / f"{source.stem}.report.json"
+        result = CliRunner().invoke(app, ["analyze", str(source), "--json-out", str(out)])
+        assert result.exit_code == 0, result.output
+        assert "tokens=unavailable" in result.output
+        report = json.loads(out.read_text())
+        assert report["metrics"]["total_tokens"] is None
+        assert _withheld("total_tokens") in report["warnings"]
+
+
+def test_a_token_delta_needs_both_sums_within_signed_64_bits():
+    small = _counted("small", 5, 7, 0)
+    delta = analyze(small, baseline=_counted("base", 1, 1, 0)).comparison.metric_deltas
+    assert delta["total_tokens"] == 10
+
+    report = analyze(small, baseline=_counted("base", LONGEST_COUNT, 1, 0))
+    assert report.metrics.total_tokens == 12
+    assert report.comparison.metric_deltas["total_tokens"] is None
+    assert _withheld("total_tokens", "baseline: ") in report.warnings
+
+    # Neither sum is too long to write out here, but their difference is.
+    report = analyze(_counted("long", LONGEST_COUNT, 0, 0), baseline=_counted("base", -1, 0, 0))
+    assert report.comparison.metric_deltas["total_tokens"] is None
+    assert not any("delta unavailable" in w for w in report.warnings if "total_tokens" in w)
 
 
 def test_unparseable_cost_withholds_the_total_instead_of_understating_it():
