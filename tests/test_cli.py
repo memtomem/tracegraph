@@ -242,7 +242,7 @@ def test_validate_reports_corrupt_artifact(tmp_path):
     assert res.exit_code == 1, res.output
     assert "OK" in res.output
     assert "INVALID" in res.output
-    assert "canonical form" in res.output
+    assert "canonical form" in _panel_text(res.output)
     assert "1 invalid artifact(s)" in res.output
 
 
@@ -1316,8 +1316,10 @@ def _panel_text(output: str) -> str:
     split words. ``conftest.py`` forces ``TERM=dumb`` so color is normally off, but we still
     strip escapes here defensively (in case a module is run without the conftest): OSC
     sequences (e.g. hyperlinks ``\\x1b]8;;…``) then CSI/SGR sequences (``\\x1b[31m`` …). We then
-    collapse all whitespace/box runs to single spaces — Rich wraps at word boundaries, so this
-    reconstitutes any phrase regardless of color, path length, or terminal width.
+    collapse all whitespace/box runs to single spaces. Rich wraps between words, so this
+    reconstitutes a phrase regardless of color or path length. A word longer than a line, such
+    as a long path, is broken inside and is not rebuilt: to check a file name, run the command
+    with a relative path.
     """
     no_osc = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", output)  # OSC ... BEL/ST
     no_ansi = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", no_osc)  # CSI (incl. SGR)
@@ -1574,7 +1576,7 @@ def test_artifact_size_limit_env_var(tmp_path, monkeypatch):
     monkeypatch.setenv("TRACEGRAPH_MAX_ARTIFACT_BYTES", "10")
     res = runner.invoke(app, ["query", "error", str(p)])
     assert res.exit_code != 0
-    flat = res.output.replace("\n", "")
+    flat = _panel_text(res.output)
     assert "byte limit" in flat and "TRACEGRAPH_MAX_ARTIFACT_BYTES" in flat
 
     monkeypatch.setenv("TRACEGRAPH_MAX_ARTIFACT_BYTES", "0")
@@ -1592,7 +1594,7 @@ def test_artifact_size_limit_covers_non_query_commands(tmp_path, monkeypatch):
                  ["explain", str(p), "SZ20"]):
         res = runner.invoke(app, args)
         assert res.exit_code != 0, args
-        assert "byte limit" in res.output.replace("\n", ""), args
+        assert "byte limit" in _panel_text(res.output), args
 
 
 def test_ingest_otlp_respects_size_limit(tmp_path, monkeypatch):
@@ -1602,7 +1604,7 @@ def test_ingest_otlp_respects_size_limit(tmp_path, monkeypatch):
     monkeypatch.setenv("TRACEGRAPH_MAX_ARTIFACT_BYTES", "5")
     res = runner.invoke(app, ["ingest-otlp", "--file", str(p)])
     assert res.exit_code != 0
-    assert "byte limit" in res.output.replace("\n", "")
+    assert "byte limit" in _panel_text(res.output)
 
 
 def test_ingest_otlp_malformed_semantic_input_is_a_clean_error(tmp_path):
@@ -2852,11 +2854,11 @@ def test_query_matcher_failure_yields_to_a_later_duplicate_trace_id(tmp_path, mo
     dup = tmp_path / "again.json"
     dup.write_bytes(a.read_bytes())
     _break_memory_matcher(monkeypatch)
-    res = runner.invoke(app, ["query", "error", str(a), str(b), str(dup)])
+    monkeypatch.chdir(tmp_path)  # relative names, so the message does not depend on tmp_path
+    res = runner.invoke(app, ["query", "error", a.name, b.name, dup.name])
     assert res.exit_code == 2, res.output
-    out = _panel_text(res.output)
-    assert "duplicate trace_id 'A'" in out
-    assert out.index("A.json") < out.index("again.json")  # first-seen path, then the repeat
+    # first-seen path, then the repeat
+    assert "duplicate trace_id 'A': A.json and again.json. Each" in _panel_text(res.output)
 
 
 @pytest.mark.parametrize("limit", [[], ["--limit", "1"]])

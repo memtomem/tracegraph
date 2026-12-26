@@ -187,8 +187,9 @@ def test_query_errors_come_without_the_warning(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_could_be_hidden", fail)
     res = runner.invoke(app, ["query", "tool-failure", str(gap)])
     assert str(res.exception) == "search broke" and "not visible" not in res.output
-    res = runner.invoke(app, ["query", "tool-failure", str(gap), str(broken)])
-    assert res.exit_code == 2 and "broken.json" in res.output
+    monkeypatch.chdir(tmp_path)  # relative names, so the message does not depend on tmp_path
+    res = runner.invoke(app, ["query", "tool-failure", gap.name, broken.name])
+    assert res.exit_code == 2 and "cannot load artifact broken.json:" in res.output
 
 
 def test_query_limit_does_not_change_the_warning(tmp_path):

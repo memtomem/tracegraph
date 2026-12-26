@@ -332,10 +332,11 @@ def test_an_input_error_wins_over_a_failure_while_grouping(tmp_path, monkeypatch
         raise RuntimeError("grouping failed")
 
     monkeypatch.setattr(motifs.MotifAggregator, "add", boom)
-    res = runner.invoke(app, ["summarize", "tool-retry-failure", str(first), str(corpus),
-                              str(later)])
+    monkeypatch.chdir(tmp_path)  # relative names, so the message does not depend on tmp_path
+    res = runner.invoke(app, ["summarize", "tool-retry-failure", first.name, corpus.name,
+                              later.name])
     assert res.exit_code == 2, res.output  # the explicit bad file, as for `query`
-    assert "later.json" in res.output
+    assert "cannot load artifact later.json:" in res.output
     assert "stray.json" in res.output  # skip warnings still flushed
 
     res = runner.invoke(app, ["summarize", "tool-retry-failure", str(first)])
