@@ -131,13 +131,14 @@ tracegraph check current.json --baseline baseline.json \
 | exit | verdict |
 |---|---|
 | 0 | `PASS` — every rule held on the recorded evidence |
-| 1 | `FAIL` — some rule was definitely violated (more failures or matches, or a changed tree) |
+| 1 | `FAIL` — some rule was definitely violated (more failures or matches, a changed tree, or tasks left to run) |
 | 3 | `INSUFFICIENT_EVIDENCE` — some rule could not decide, and none failed |
 | 2 | invalid input or configuration; no report is written |
 
 Rules: `failures-not-increased` (recorded errors per step `(kind, name)` and in total),
 `pattern-not-increased:<preset>` (confirmed matches of a preset), and `topology-unchanged`
-(derived tree with labels) or `topology-unchanged:shape`. Counts compare step signatures,
+(derived tree with labels) or `topology-unchanged:shape`. A fourth, `run-complete`, judges the
+current run alone and is described below. Counts compare step signatures,
 because no source records which step of one run is which step of another; two same-named steps
 trading which one fails is not detected (`analyze --baseline` shows the positional view).
 Evidence that is unknown is never read as zero. When something the selected rule depends on is
@@ -150,7 +151,8 @@ insufficient even when the observed trees match. Unknowns a rule cannot count le
 An unknown field blocks a preset of several steps only when recorded causal edges join steps that
 could match it as a whole: an unknown step does not block a preset that needs a failure the run does not have.
 Pairs from different sources or ingested before capture provenance (artifact version 7) are
-insufficient for every rule; pairs read with different causal settings, or with causal edges
+insufficient for every rule that compares the pair (`run-complete` ignores the baseline, but needs a
+LangGraph current run with provenance); pairs read with different causal settings, or with causal edges
 chosen heuristically at ingest, are insufficient for the rules that read causal structure
 (multi-step presets and topology). A step without a name is
 treated as unknown wherever a rule compares names, and LangGraph checkpoint names are inferred,
@@ -162,6 +164,31 @@ when nothing in it points at the span. An omission that leaves a trace is a reco
 could change `INSUFFICIENT_EVIDENCE`: a link naming the missing span, or a parent naming it
 in a trace read with `--allow-missing-parents` (without the option that trace is refused,
 exit 2).
+
+`run-complete` asks whether a LangGraph run had anything left to run. It needs a current artifact
+ingested with `--graph`, which records how many tasks LangGraph lists at the thread's newest root
+checkpoint. The baseline is still required on the command line but does not affect this rule.
+
+| the current run | `run-complete` |
+|---|---|
+| nothing left to run, also after an earlier failure or pause was resumed, handled or forked past | `PASS` |
+| stopped by the recursion limit, killed, held at a breakpoint or by `interrupt()`, or ended by an exception, with a task left | `FAIL` |
+| ingested without `--graph` or by a release before artifact version 10, not a LangGraph checkpoint ingest, or a graph or thread for which no number is recorded; also when no task is listed but a capture gap could hide one | `INSUFFICIENT_EVIDENCE` |
+
+A run paused on purpose fails too when LangGraph lists the held task, as it does for any other stop,
+so do not select the rule for such runs. `PASS` does not say that the last call returned or that no step failed. A graph
+whose last node finishes exactly at the recursion limit raises `GraphRecursionError` with nothing
+left to run. `failures-not-increased` does not catch that either: it compares the errors recorded on
+steps, and no step failed. Neither rule shows that a call succeeded. The answer belongs to the graph you passed.
+No number is recorded where LangGraph's list was seen to differ from what it would run: a `Pregel`
+built without `StateGraph` (the functional API included), a graph with a node whose input is
+one value instead of named keys (`StateGraph(int)`), and a graph with a trigger that is set before
+anything wrote to it, such as a join over no nodes (`add_edge([], "b")`). Nor is one recorded for a
+thread without a root checkpoint or whose newest one is deleted during ingest, or when nothing is listed although the newest root checkpoint
+holds a task's result that was never applied, as some runs that failed on conflicting parallel
+writes leave it. In Python, the same holds when a saver omits the optional `pending_writes`, which
+would show such a result.
+
 The `--json-out` report is `tracegraph.check` v1 (`contracts/check-report.schema.json`), bound
 to both canonical artifact digests and each rule's id, version and parameters.
 
@@ -596,8 +623,8 @@ Known limits:
   count as one subgraph task, and `scheduled` is the answer for the graph you passed. A
   malformed pending write is ignored and disclosed, so it can hide a marker; with `--graph`,
   unapplied `Command(goto=...)` input and `Send` packets to a node the graph lacks are
-  disclosed rather than counted as scheduled. `check` judges each rule's evidence, not
-  completion.
+  disclosed rather than counted as scheduled. Of the `check` rules only `run-complete` judges
+  completion, and it reads LangGraph's own task list instead of these markers.
 - Phoenix exports carry no span links, so their artifacts are parent-only; additional fan-in
   causes may be missing.
 - Report privacy (`safe-v1`) applies to reports; OTLP and LangGraph artifacts keep the
@@ -763,7 +790,9 @@ step does not claim that the task never started: a task killed mid-run records n
 either. The answer belongs to the graph you pass: a different graph can schedule different
 tasks from the same checkpoint, and nothing in one checkpoint proves which graph wrote it, so
 the artifact records the graph's structural fingerprint (`trace.schedule_graph`) — even when
-nothing is scheduled, which is how "checked, nothing pending" differs from "not checked".
+nothing is scheduled, which is how a graph read differs from one not made. Beside it, when it can
+be told, `pending_tasks` is how many tasks LangGraph lists there, those with a write included
+(`check --rule run-complete` reads it).
 A `Command(goto=...)` input saved on that checkpoint but not yet applied, and `Send` packets
 addressed to a node the graph lacks, are left out of LangGraph's own answer; ingest discloses
 both instead.
@@ -774,7 +803,8 @@ Every ingest records what the adapter could not observe: `trace.capture` is an o
 `gaps` list holds a fixed code and count per ingest disclosure (empty when there was none),
 and a step's `unknown_fields` names a kind, name or error message the adapter substituted. That
 record makes a fresh artifact declare `schema_version` 7, 8 when a causal edge has origin
-`graph_parent_heuristic`, or 9 when one has origin `checkpoint_subgraph_return`. The envelope
+`graph_parent_heuristic`, 9 when one has origin `checkpoint_subgraph_return`, or 10 when it records
+`pending_tasks`. The envelope
 otherwise follows
 content, which is what an artifact written by an earlier release keeps when it is loaded and
 saved again: a graph read (`--graph`) needs 6, interrupt steps 5, a derived tree that relies on

@@ -27,7 +27,7 @@ from __future__ import annotations
 from decimal import Decimal
 from enum import Enum
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -264,12 +264,31 @@ class ScheduleGraph(BaseModel):
     """The compiled graph whose schedule produced a trace's ``SCHEDULED`` steps.
 
     Present whenever one was supplied, even when it scheduled nothing: that is what separates
-    "checked against a graph, nothing pending" from "not checked". Only a structural
-    fingerprint is kept. The import reference is a local path or module name, which would make
+    "read against a graph" from "not checked". The graph itself is kept only as a structural
+    fingerprint. The import reference is a local path or module name, which would make
     the same run's artifact differ from machine to machine.
+
+    ``pending_tasks`` is how many tasks LangGraph's ``get_state`` lists at the thread's newest
+    root checkpoint for that graph, whatever they recorded there. 0 means it lists nothing left to
+    run, not that the last call returned normally; a capture gap can say that the list may lack a
+    task. ``None`` means unknown: the artifact was written
+    before the field existed, the history has no root checkpoint, LangGraph no longer found that
+    checkpoint when asked, the graph is of a kind whose list does not say what LangGraph would run,
+    or the list is empty although that checkpoint holds a
+    task's result that was never applied, or the saver did not say what it holds.
     """
 
     fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    #: Strict, so that a JSON ``false`` or ``"0"`` is refused instead of read as "nothing left".
+    pending_tasks: Annotated[int, Field(strict=True, ge=0)] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unknown_count(self, handler: SerializerFunctionWrapHandler) -> dict:
+        # Left out when unknown, so a header written before the field existed keeps its bytes.
+        data = handler(self)
+        if self.pending_tasks is None:
+            data.pop("pending_tasks", None)
+        return data
 
 
 #: Every disclosure an adapter can make about what it could not read, as a fixed code. The
@@ -396,6 +415,20 @@ def check_provenance(trace: Trace, steps: list[Step]) -> None:
         if not isinstance(capture, Capture):
             raise ValueError("trace capture must be a capture record")
         Capture.model_validate(capture.model_dump())
+    # Each scheduled step is one of the tasks counted, so a smaller number contradicts the steps
+    # and must not be read as a finished run.
+    graph = trace.schedule_graph
+    if graph is not None:
+        if not isinstance(graph, ScheduleGraph):
+            raise ValueError("trace schedule_graph must be a schedule graph record")
+        ScheduleGraph.model_validate(graph.model_dump(warnings=False))
+    if graph is not None and graph.pending_tasks is not None:
+        scheduled = sum(step.source is StepSource.SCHEDULED for step in steps)
+        if graph.pending_tasks < scheduled:
+            raise ValueError(
+                f"schedule_graph records {graph.pending_tasks} pending task(s) "
+                f"but {scheduled} scheduled step(s) are present"
+            )
     # Every step, not only the flagged ones: None or {} would otherwise pass as "no flags".
     flagged = False
     for step in steps:

@@ -91,7 +91,11 @@ two kinds of step can never describe the same task.
 
 The answer belongs to the supplied graph. A different graph can schedule different tasks from
 the same checkpoint, and no check over one checkpoint can prove which graph wrote it, so the
-trace records the graph's fingerprint rather than claiming it is the one. Two things LangGraph
+trace records the graph's fingerprint rather than claiming it is the one. Next to it the trace
+records how many tasks that snapshot listed, those with writes included, so a task that failed,
+paused or finished without its result being applied normally counts. It is the snapshot's number
+and has the snapshot's blind spots: the two below are disclosed, and for the graphs whose list is
+known not to say what LangGraph would run (``_lists_what_would_run``) the number is left out. Two things LangGraph
 silently drops from its own answer are disclosed instead of reported: a ``Command(goto=...)``
 input saved on the newest checkpoint by a run that then died (``get_state`` lists tasks before
 applying such writes), and ``Send`` packets addressed to a node the graph does not have.
@@ -285,6 +289,7 @@ class LangGraphCheckpointAdapter:
         original_seq: dict[str, int] = {}
         steps: dict[str, Step] = {}
         writes_by_step: dict[str, dict[str, list[tuple[str, Any]]]] = {}
+        writes_not_given: set[str] = set()  # the saver left ``pending_writes`` out
         launch_keys: dict[str, list[_CheckpointKey]] = {}
         malformed_writes = 0
         for t in tuples:
@@ -305,6 +310,8 @@ class LangGraphCheckpointAdapter:
             original_seq[step_id] = md.get("step", 0)
             parent_keys[step_id] = self._declared_parent_keys(parent_cfg, md, ns)
             launch_keys[step_id] = self._launch_parent_keys(md, ns)
+            if getattr(t, "pending_writes", None) is None:
+                writes_not_given.add(step_id)
             writes_by_step[step_id], malformed = self._writes_by_task(
                 getattr(t, "pending_writes", None)
             )
@@ -454,12 +461,13 @@ class LangGraphCheckpointAdapter:
         if self._schedule_graph is not None:
             from tracegraph.graph_ref import fingerprint
 
-            disclosures.extend(
-                self._derive_scheduled_steps(
-                    trace_id, steps, checkpoints, key_by_step_id, writes_by_step, edges
-                )
+            scheduled, pending_tasks = self._derive_scheduled_steps(
+                trace_id, steps, checkpoints, key_by_step_id, writes_by_step, writes_not_given, edges
             )
-            schedule_graph = ScheduleGraph(fingerprint=fingerprint(self._schedule_graph))
+            disclosures.extend(scheduled)
+            schedule_graph = ScheduleGraph(
+                fingerprint=fingerprint(self._schedule_graph), pending_tasks=pending_tasks
+            )
         if malformed_writes:
             disclosures.add(
                 "langgraph.malformed_pending_writes",
@@ -725,9 +733,15 @@ class LangGraphCheckpointAdapter:
         checkpoints: dict[str, dict],
         key_by_step_id: dict[str, _CheckpointKey],
         writes_by_step: dict[str, dict[str, list[tuple[str, Any]]]],
+        writes_not_given: set[str],
         edges: list[Edge],
-    ) -> Disclosures:
+    ) -> tuple[Disclosures, int | None]:
         """Add one UNSET step per task the supplied graph schedules at the head with no write.
+
+        Also returns how many tasks LangGraph lists there, with a write or without, or ``None``
+        when there is no head to ask about, LangGraph did not find it, or the list cannot be relied
+        on: for this graph, or because it is empty while the head still holds a task's result that
+        was never applied, or while the saver did not say what the head holds.
 
         The graph is bound to this adapter's saver with its own config and store cleared, and
         asked for exactly the head checkpoint: a graph carrying ``with_config`` for an older
@@ -737,7 +751,7 @@ class LangGraphCheckpointAdapter:
         """
         head_id = self._head_step_id(checkpoints, key_by_step_id)
         if head_id is None:
-            return Disclosures()
+            return Disclosures(), None
         head = steps[head_id]
         cp = checkpoints[head_id]
         _, cid = key_by_step_id[head_id]
@@ -820,7 +834,56 @@ class LangGraphCheckpointAdapter:
                 "so none is reported as scheduled.",
                 count,
             )
-        return disclosures
+        pending = len(snapshot.tasks) if self._lists_what_would_run(graph) else None
+        # LangGraph answers for a checkpoint it cannot find (deleted since the history was read)
+        # with an empty snapshot that repeats the requested id; only the missing time shows it.
+        if snapshot.created_at is None:
+            pending = None
+        # An empty list is checked against the head's writes, here and above, so it needs them.
+        if pending == 0 and head_id in writes_not_given:
+            pending = None
+        # A step that failed while its results were being applied can leave them on the head and
+        # still list nothing (parallel writes to one key, under ``durability="exit"``). A run that
+        # finished normally leaves none there; an old interrupt or error is not a result. A revised
+        # graph can finish past a step that one node completed and another did not, writing no
+        # checkpoint: the result stays, and that run is left undecided too.
+        if pending == 0 and any(
+            channel not in _UNDECIDED_WITH_INTERRUPT
+            for task_id, writes in head_writes.items()
+            if task_id != _NULL_TASK_ID
+            for channel, _ in writes
+        ):
+            pending = None
+        return disclosures, pending
+
+    @staticmethod
+    def _lists_what_would_run(graph: Any) -> bool:
+        """Whether ``get_state`` lists the tasks LangGraph would run, for this kind of graph.
+
+        Only for a compiled ``StateGraph`` whose nodes all read named keys, and none of whose
+        triggers is set before anything wrote to it. Outside that, LangGraph 1.2.14 was seen to list too few
+        tasks or too many:
+
+        * A node that reads one value instead of named keys (``channels == "__root__"``, as in
+          ``StateGraph(int)`` by default) goes unlisted while it waits when the checkpoint does
+          not hold the value, or holds it only as an input still to be applied. A ``Send`` worker
+          with such an input is left out with it, though its argument is recorded. A graph that
+          only returns one value is not affected.
+        * A trigger that is set from the start (an aggregate with a default value, a join over no
+          nodes) lists its node although a run only starts a node when its trigger is written.
+        """
+        from langgraph.channels.base import BaseChannel
+        from langgraph.graph.state import CompiledStateGraph
+
+        if not isinstance(graph, CompiledStateGraph):
+            return False
+        # One channel name instead of a list: the node gets that channel's value itself.
+        if any(node.channels == "__root__" for node in graph.nodes.values()):
+            return False
+        triggers = (
+            graph.channels.get(trigger) for node in graph.nodes.values() for trigger in node.triggers
+        )
+        return not any(isinstance(ch, BaseChannel) and ch.is_available() for ch in triggers)
 
     @staticmethod
     def _send_packets(graph: Any, cp: dict) -> list[Any]:

@@ -25,10 +25,13 @@ import sys
 import textwrap
 from typing import Annotated, TypedDict
 
+from langgraph.channels import BinaryOperatorAggregate, LastValue, UntrackedValue
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.errors import GraphRecursionError
+from langgraph.errors import GraphRecursionError, InvalidUpdateError
+from langgraph.func import entrypoint
 from langgraph.graph import END, START, StateGraph
+from langgraph.pregel import NodeBuilder, Pregel
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import CachePolicy, Command, Send, interrupt
 from pydantic import BaseModel, field_validator
@@ -40,10 +43,11 @@ from tracegraph import artifact
 from tracegraph import cli as cli_mod
 from tracegraph import graph_ref
 from tracegraph.adapters import LangGraphCheckpointAdapter
+from tracegraph.analysis import check
 from tracegraph.cli import app as cli_app
 from tracegraph.graph_ref import fingerprint, load_graph
 from tracegraph.model import EdgeOrigin, EdgeType, Step, StepKind, StepSource, StepStatus
-from tracegraph.normalize import normalize
+from tracegraph.normalize import normalize, validate_normalized
 
 CONFIG = {"configurable": {"thread_id": "t"}}
 NULL_TASK = "00000000-0000-0000-0000-000000000000"
@@ -96,6 +100,12 @@ def _ingest(saver, graph):
 
 def _scheduled(raw):
     return sorted(s.name for s in raw.steps if s.source is StepSource.SCHEDULED)
+
+
+def _verdict(raw, baseline=None):
+    nt = normalize(raw)
+    base = nt if baseline is None else baseline
+    return check.evaluate(nt, base, check.parse_rules(["run-complete"])).verdict
 
 
 def _head(raw):
@@ -243,6 +253,8 @@ def test_finished_runs_report_nothing_but_record_the_graph(saver, run):
     assert raw.trace.schedule_graph is not None
     assert raw.trace.schedule_graph.fingerprint == fingerprint(app)
     assert raw.ingest_warnings == []
+    assert raw.trace.schedule_graph.pending_tasks == 0
+    assert _verdict(raw) == "PASS"
 
 
 # --- incomplete runs: one step per scheduled task ---
@@ -593,20 +605,482 @@ def test_a_callback_calling_sys_exit_refuses_the_ingest(saver):
         _ingest(saver, graph.compile())
 
 
+# --- how many tasks are left to run, and the run-complete rule that reads it ---
+
+
+class _Fail:
+    """A node body that raises until told not to."""
+
+    def __init__(self):
+        self.on = True
+
+    def __call__(self, state):
+        if self.on:
+            raise ValueError("boom")
+        return {"log": ["fixed"]}
+
+
+def _nodes(**bodies):
+    graph = StateGraph(_State)
+    names = list(bodies)
+    for name, body in bodies.items():
+        graph.add_node(name, body)
+    for src, dst in pairwise([START, *names, END]):
+        graph.add_edge(src, dst)
+    return graph
+
+
+def _raises(saver, graph, error, **config):
+    app = graph.compile(checkpointer=saver)
+    with pytest.raises(error):
+        app.invoke({"log": []}, {**CONFIG, **config})
+    return app
+
+
+def _ask(state):
+    return {"log": [interrupt("q")]}
+
+
+def _paused(saver):
+    app = _nodes(a=_append("a"), b=_ask).compile(checkpointer=saver)
+    app.invoke({"log": []}, CONFIG)
+    return app
+
+
+def _held(saver):
+    app = _linear("a", "b").compile(checkpointer=saver, interrupt_before=["b"])
+    app.invoke({"log": []}, CONFIG)
+    return app
+
+
+def _raised(saver):
+    return _raises(saver, _nodes(a=_append("a"), b=_Fail()), ValueError)
+
+
+def _subgraph_raised(saver):
+    return _raises(saver, _nodes(a=_append("a"), w=_nodes(i=_Fail()).compile()), ValueError)
+
+
+def _raised_after_its_subgraph_finished(saver):
+    inner = _linear("i").compile()
+
+    def wrapper(state):
+        inner.invoke({"log": []})
+        raise ValueError("after")
+
+    return _raises(saver, _nodes(a=_append("a"), w=wrapper), ValueError)
+
+
+def _write_conflict(saver):
+    graph = StateGraph(_State)
+    for name, value in (("x", 1), ("y", 2)):
+        graph.add_node(name, lambda state, value=value: {"n": value})
+        graph.add_edge(START, name)
+    return _raises(saver, graph, InvalidUpdateError)
+
+
+def _died_before_the_last_checkpoint(saver):
+    class Killed(BaseException):
+        pass
+
+    put = saver.put
+
+    def dying_put(config, checkpoint, metadata, new_versions):
+        if metadata.get("step") == 2:
+            raise Killed
+        return put(config, checkpoint, metadata, new_versions)
+
+    saver.put = dying_put
+    try:
+        return _raises(saver, _linear("a", "b"), Killed)
+    finally:
+        saver.put = put
+
+
+def _stopped_by_the_recursion_limit(saver):
+    app = _looping().compile(checkpointer=saver)
+    with pytest.raises(GraphRecursionError):
+        app.invoke({"n": 0}, {**CONFIG, "recursion_limit": 4})
+    return app
+
+
+@pytest.mark.parametrize(
+    "run, left",
+    [
+        (_stopped_by_the_recursion_limit, 1),
+        (_held, 1),
+        (_paused, 1),
+        (_raised, 1),
+        (_subgraph_raised, 1),
+        (_raised_after_its_subgraph_finished, 1),
+        (_write_conflict, 2),
+        (_died_before_the_last_checkpoint, 1),
+    ],
+)
+def test_a_stopped_run_has_tasks_left_and_is_not_complete(saver, run, left):
+    raw = _ingest(saver, run(saver))
+    assert raw.trace.schedule_graph.pending_tasks == left
+    assert _verdict(raw) == "FAIL"
+
+
+def test_a_write_conflict_leaves_no_step_that_shows_it(saver):
+    # Why the rule reads a number and not the steps: nothing else in this artifact is unfinished.
+    raw = _ingest(saver, _write_conflict(saver))
+    assert {step.status for step in raw.steps} == {StepStatus.OK}
+    assert not [step for step in raw.steps if "#" in step.step_id]
+    assert gap_counts(raw) == {}
+
+
+@pytest.mark.parametrize("durability, verdict", [("async", "FAIL"), ("exit", "INSUFFICIENT_EVIDENCE")])
+@pytest.mark.parametrize("router", ["b", "c"])
+def test_a_write_conflict_that_lists_nothing_is_not_complete(saver, router, durability, verdict):
+    # With durability="exit" LangGraph keeps the results of the failed step on the head and lists
+    # no task, although z, where the router sent the run, never ran.
+    ran = []
+
+    def body(name, value):
+        update = {"n": value}
+        return lambda state: Command(goto="z", update=update) if name == router else update
+
+    graph = StateGraph(_State)
+    graph.add_node("a", lambda state: {})
+    graph.add_node("b", body("b", 1), destinations=("z",))
+    graph.add_node("c", body("c", 2), destinations=("z",))
+    graph.add_node("z", lambda state: ran.append("z"))
+    for name in "abc":
+        graph.add_edge(START, name)
+    app = graph.compile(checkpointer=saver)
+    with pytest.raises(InvalidUpdateError):
+        app.invoke({"log": []}, CONFIG, durability=durability)
+    raw = _ingest(saver, app)
+    assert ran == []
+    assert raw.trace.schedule_graph.pending_tasks == (3 if durability == "async" else None)
+    assert _verdict(raw) == verdict
+
+
+@pytest.mark.parametrize("durability", ["sync", "async", "exit"])
+def test_a_finished_run_is_complete_under_every_durability(saver, durability):
+    app = _linear("a", "b").compile(checkpointer=saver)
+    app.invoke({"log": []}, CONFIG, durability=durability)
+    assert _verdict(_ingest(saver, app)) == "PASS"
+
+
+def _raised_then_resumed(saver):
+    body = _Fail()
+    app = _raises(saver, _nodes(a=_append("a"), b=body), ValueError)
+    body.on = False
+    app.invoke(None, CONFIG)
+    return app
+
+
+def _recovered_by_an_error_handler(saver):
+    graph = StateGraph(_State)
+    graph.add_node("a", _Fail(), error_handler=lambda state: {"log": ["handled"]})
+    graph.add_edge(START, "a")
+    graph.add_edge("a", END)
+    app = graph.compile(checkpointer=saver)
+    app.invoke({"log": []}, CONFIG)
+    return app
+
+
+def _crashed_branch_then_fork(saver):
+    body = _Fail()
+    app = _raises(saver, _nodes(a=_append("a"), b=body), ValueError)
+    before_a = next(h for h in app.get_state_history(CONFIG) if h.next == ("a",))
+    body.on = False
+    app.invoke(None, app.update_state(before_a.config, {"n": 1}))
+    return app
+
+
+def _finished_by_a_revised_graph(first):
+    def run(saver):
+        first(saver)
+        head = saver.get_tuple(CONFIG).checkpoint["id"]
+        revised = _linear("a").compile(checkpointer=saver)
+        revised.invoke(None, CONFIG)
+        assert saver.get_tuple(CONFIG).checkpoint["id"] == head  # it wrote no checkpoint
+        return revised
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "run, source",
+    [
+        (_raised_then_resumed, StepSource.TASK),
+        (_recovered_by_an_error_handler, StepSource.TASK),
+        (_crashed_branch_then_fork, StepSource.TASK),
+        (_finished_by_a_revised_graph(_raised), StepSource.TASK),
+        (_finished_by_a_revised_graph(_paused), StepSource.INTERRUPT),
+    ],
+    ids=["resumed", "error-handler", "fork", "revised-after-raise", "revised-after-interrupt"],
+)
+def test_an_old_failure_or_pause_does_not_make_a_finished_run_incomplete(saver, run, source):
+    raw = _ingest(saver, run(saver))
+    assert source in {step.source for step in raw.steps}
+    assert raw.trace.schedule_graph.pending_tasks == 0
+    assert _verdict(raw) == "PASS"
+
+
+def test_complete_means_nothing_left_to_run_not_that_the_call_returned(saver):
+    # The only node finished and its checkpoint was written; LangGraph raised all the same.
+    app = _raises(saver, _linear("a"), GraphRecursionError, recursion_limit=1)
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks == 0
+    assert _verdict(raw) == "PASS"
+
+
+def test_a_breakpoint_after_the_last_node_leaves_nothing_to_run(saver):
+    app = _linear("a").compile(checkpointer=saver, interrupt_after=["a"])
+    app.invoke({"log": []}, CONFIG)
+    assert _verdict(_ingest(saver, app)) == "PASS"
+
+
+@pytest.mark.parametrize("run", [_completed_linear, _paused], ids=["finished", "paused"])
+def test_without_a_graph_completion_is_not_decided(saver, run):
+    run(saver)
+    raw = LangGraphCheckpointAdapter(saver).ingest("t")
+    assert raw.trace.schedule_graph is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_a_thread_without_a_root_checkpoint_has_no_count(saver):
+    inner = _linear("i", "j").compile(checkpointer=True)
+    app = _nodes(w=inner).compile(checkpointer=saver)
+    app.update_state(
+        {"configurable": {"thread_id": "t", "checkpoint_ns": "w"}}, {"log": ["m"]}, as_node="i"
+    )
+    raw = _ingest(saver, app)
+    assert raw.steps and raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+    assert json.loads(artifact.dumps(normalize(raw)))["schema_version"] == 7
+
+
+@pytest.mark.parametrize("run", [_held, _completed_linear], ids=["held", "finished"])
+def test_a_checkpoint_that_is_gone_when_the_graph_is_asked_has_no_count(saver, run):
+    # LangGraph answers for a checkpoint it cannot find with an empty snapshot that repeats the
+    # requested id, which reads like a run with nothing left.
+    app = run(saver)
+    read = saver.list
+
+    def list_then_lose(*args, **kwargs):
+        found = list(read(*args, **kwargs))
+        saver.delete_thread("t")
+        return iter(found)
+
+    saver.list = list_then_lose
+    raw = _ingest(saver, app)
+    assert raw.steps and raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def _without_pending_writes(saver):
+    """The saver, leaving out the optional ``pending_writes`` when it lists a history."""
+    read = saver.list
+    saver.list = lambda *args, **kwargs: (
+        item._replace(pending_writes=None) for item in read(*args, **kwargs)
+    )
+    return saver
+
+
+def test_an_empty_task_list_without_pending_writes_has_no_count(saver):
+    # b waits at its interrupt, and only the writes left out here would show that.
+    app = _nodes(a=_append("a"), b=_ask).compile(checkpointer=saver)
+    app.invoke({"log": []}, CONFIG)
+    app.invoke(Command(resume="yes"), CONFIG)
+    app.invoke(Command(goto="b"), CONFIG)
+    raw = _ingest(_without_pending_writes(saver), app)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_a_listed_task_is_counted_without_pending_writes(saver):
+    raw = _ingest(_without_pending_writes(saver), _held(saver))
+    assert raw.trace.schedule_graph.pending_tasks == 1
+    assert _verdict(raw) == "FAIL"
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["breakpoint", "interrupt"])
+def test_a_graph_whose_whole_state_is_untracked_has_no_count(saver, held):
+    # The checkpoint lacks the input the waiting node needs, so LangGraph lists no task for it.
+    graph = StateGraph(Annotated[int, UntrackedValue])
+    graph.add_node("ask", (lambda state: state) if held else (lambda state: interrupt("q")))
+    graph.add_edge(START, "ask")
+    graph.add_edge("ask", END)
+    app = graph.compile(checkpointer=saver, interrupt_before=["ask"] if held else None)
+    app.invoke(1, CONFIG)
+    head = {"configurable": {**CONFIG["configurable"], "checkpoint_ns": "",
+                             "checkpoint_id": saver.get_tuple(CONFIG).checkpoint["id"]}}
+    assert app.get_state(head).tasks == ()  # when this fails, LangGraph lists it: count it
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_a_single_value_state_has_no_count(saver):
+    # A value sent with Command(update=...) waits on the checkpoint. It is the input b needs, and
+    # LangGraph lists tasks before applying it, so the paused b goes unlisted.
+    graph = StateGraph(int)
+    graph.add_node("a", lambda state: 1)
+    graph.add_node("b", lambda state: interrupt("q"))
+    graph.add_edge(START, "a")
+    graph.add_edge("b", END)
+    app = graph.compile(checkpointer=saver)
+    app.update_state(CONFIG, Command(goto="b"), as_node="a")
+    app.invoke(Command(update=3), CONFIG)
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+    assert app.invoke(Command(resume=5), CONFIG) == 5  # b was left to run
+
+
+def test_the_same_pause_with_named_keys_is_counted(saver):
+    graph = _nodes(a=_append("a"), b=_ask)
+    app = graph.compile(checkpointer=saver)
+    app.update_state(CONFIG, Command(goto="b"), as_node="a")
+    app.invoke(Command(update={"n": 3}), CONFIG)
+    assert _verdict(_ingest(saver, app)) == "FAIL"
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_graph_that_only_returns_a_single_value_is_counted(saver, held):
+    # The one-value channel exists, but no node reads it.
+    graph = StateGraph(_State, output_schema=int)
+    graph.add_node("a", lambda state: {"__root__": 2})
+    graph.add_edge(START, "a")
+    graph.add_edge("a", END)
+    app = graph.compile(checkpointer=saver, interrupt_before=["a"] if held else None)
+    returned = app.invoke({"n": 1}, CONFIG)
+    assert held or returned == 2
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks == held
+    assert _verdict(raw) == ("FAIL" if held else "PASS")
+
+
+def test_a_node_that_reads_a_single_value_leaves_the_graph_uncounted(saver):
+    # Named keys everywhere except the input of the Send worker.
+    graph = StateGraph(_State)
+    graph.add_node("w", lambda value: {"n": value}, input_schema=int)
+    graph.add_conditional_edges(START, lambda state: [Send("w", 1)], ["w"])
+    graph.add_edge("w", END)
+    app = graph.compile(checkpointer=saver)
+    app.invoke({"log": []}, CONFIG)
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_a_graph_with_a_join_over_no_nodes_has_no_count(saver):
+    # The empty join counts as complete from the start, so LangGraph lists b and never runs it.
+    graph = StateGraph(_State)
+    graph.add_node("a", lambda state: {"n": 1})
+    graph.add_node("b", _append("b"))
+    graph.add_edge(START, "a")
+    graph.add_edge([], "b")
+    app = graph.compile(checkpointer=saver)
+    assert app.invoke({"log": []}, CONFIG) == {"log": [], "n": 1}
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_an_untracked_key_in_an_ordinary_state_is_counted(saver):
+    state = TypedDict("state", {"n": int, "tmp": Annotated[int, UntrackedValue]}, total=False)
+    graph = StateGraph(state)
+    graph.add_node("a", lambda state: {"n": 2})
+    graph.add_edge(START, "a")
+    graph.add_edge("a", END)
+    app = graph.compile(checkpointer=saver, interrupt_before=["a"])
+    app.invoke({"tmp": 1}, CONFIG)
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks == 1
+    assert _verdict(raw) == "FAIL"
+
+
+def test_a_pregel_built_without_stategraph_has_no_count(saver):
+    # LangGraph lists b, whose trigger has a default value, although nothing wrote to it.
+    app = Pregel(
+        nodes={
+            "a": NodeBuilder().subscribe_only("in").do(lambda x: x + 1).write_to("out"),
+            "b": NodeBuilder().subscribe_only("total").do(lambda x: x).write_to("out"),
+        },
+        channels={
+            "in": LastValue(int),
+            "out": LastValue(int),
+            "total": BinaryOperatorAggregate(int, operator.add),
+        },
+        input_channels="in",
+        output_channels="out",
+        checkpointer=saver,
+    )
+    assert app.invoke(1, CONFIG) == 2
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_the_functional_api_has_no_count(saver):
+    # Also a Pregel built without StateGraph. None of its triggers is set from the start; it is
+    # left out because its task list has not been checked against what it runs.
+    @entrypoint(checkpointer=saver)
+    def app(value):
+        return value + 1
+
+    assert app.invoke(1, CONFIG) == 2
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_an_unapplied_goto_leaves_completion_undecided(saver):
+    app = _completed_linear(saver)
+    saver.put_writes(saver.get_tuple(CONFIG).config, [("branch:to:a", None)], NULL_TASK)
+    raw = _ingest(saver, app)
+    assert raw.trace.schedule_graph.pending_tasks == 0
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
 # --- the artifact contract ---
+
+
+def _without_count(nt):
+    """``nt`` as a build that did not record how many tasks were left would have produced it."""
+    graph = nt.trace.schedule_graph.model_copy(update={"pending_tasks": None})
+    return nt.model_copy(update={"trace": nt.trace.model_copy(update={"schedule_graph": graph})})
 
 
 def _held_artifact_text():
     saver = InMemorySaver()
     _linear("a", "b").compile(checkpointer=saver, interrupt_before=["b"]).invoke({"log": []}, CONFIG)
-    # As a build without capture provenance writes it; v7 outranks every rule tested here.
-    return artifact.dumps(without_provenance(normalize(_ingest(saver, _linear("a", "b").compile()))))
+    # As a build without capture provenance writes it; v7 and v10 outrank every rule tested here.
+    nt = normalize(_ingest(saver, _linear("a", "b").compile()))
+    return artifact.dumps(without_provenance(_without_count(nt)))
 
 
 def _checked_artifact_text():
     saver = InMemorySaver()
     app = _completed_linear(saver)
-    return artifact.dumps(without_provenance(normalize(_ingest(saver, app))))
+    return artifact.dumps(without_provenance(_without_count(normalize(_ingest(saver, app)))))
+
+
+def _v7_graph_artifact_text():
+    # As 0.12.0 writes it: capture provenance and a graph header without the number.
+    return artifact.dumps(_without_count(_counted_artifact()))
+
+
+def _v9_graph_artifact_text():
+    saver = InMemorySaver()
+    nt = normalize(_ingest(saver, _completed_repeated_subgraph(saver)))
+    return artifact.dumps(_without_count(nt))
+
+
+def _counted_artifact(left=0):
+    saver = InMemorySaver()
+    return normalize(_ingest(saver, (_held if left else _completed_linear)(saver)))
+
+
+def _counted_artifact_text():
+    return artifact.dumps(_counted_artifact())
 
 
 @pytest.mark.parametrize("text", [_held_artifact_text, _checked_artifact_text], ids=["scheduled", "header-only"])
@@ -642,6 +1116,68 @@ def test_older_reader_refuses_version_6_by_name(monkeypatch):
         artifact.loads(text)
 
 
+@pytest.mark.parametrize("left", [0, 1])
+def test_the_number_of_tasks_left_requires_version_10(left):
+    text = artifact.dumps(_counted_artifact(left))
+    payload = json.loads(text)
+    assert payload["schema_version"] == 10
+    assert payload["trace"]["trace"]["schedule_graph"]["pending_tasks"] == left
+    assert artifact.dumps(artifact.loads(text)) == text
+    payload["schema_version"] = 9
+    with pytest.raises(ValueError, match="declares schema_version 9 but its content requires 10"):
+        artifact.from_obj(payload)
+
+
+def test_the_number_outranks_the_subgraph_return_origin():
+    saver = InMemorySaver()
+    nt = normalize(_ingest(saver, _completed_repeated_subgraph(saver)))
+    assert EdgeOrigin.CHECKPOINT_SUBGRAPH_RETURN in {edge.origin for edge in nt.edges}
+    assert json.loads(artifact.dumps(nt))["schema_version"] == 10
+    # Without the number: what 0.12.0 wrote, still readable and unchanged by a re-save.
+    older = artifact.dumps(_without_count(nt))
+    payload = json.loads(older)
+    assert payload["schema_version"] == 9
+    assert list(payload["trace"]["trace"]["schedule_graph"]) == ["fingerprint"]
+    assert artifact.dumps(artifact.loads(older)) == older
+
+
+@pytest.mark.parametrize("value", [-1, True, False, "0", 1.0, 1.5])
+def test_a_number_of_tasks_that_is_not_a_count_is_refused(value):
+    payload = json.loads(_counted_artifact_text())
+    payload["trace"]["trace"]["schedule_graph"]["pending_tasks"] = value
+    with pytest.raises(ValueError):
+        artifact.from_obj(payload)
+
+
+@pytest.mark.parametrize("header", [
+    {"pending_tasks": False}, {"pending_tasks": 1.5}, {"pending_tasks": "0"}, {"fingerprint": "x"}, None,
+], ids=["boolean", "float", "string", "fingerprint", "not a header"])
+def test_a_header_changed_after_construction_is_checked(header):
+    nt = _counted_artifact()
+    if header is None:
+        nt.trace.schedule_graph = {"fingerprint": "sha256:" + "a" * 64, "pending_tasks": 0}
+    else:
+        for name, value in header.items():
+            setattr(nt.trace.schedule_graph, name, value)
+    with pytest.raises(ValueError):
+        validate_normalized(nt)
+
+
+def test_a_number_below_the_scheduled_steps_is_refused():
+    # Each scheduled step is one of the tasks LangGraph listed, so the number cannot be smaller.
+    nt = _counted_artifact(left=1)
+    payload = json.loads(artifact.dumps(nt))
+    header = payload["trace"]["trace"]["schedule_graph"]
+    header["pending_tasks"] = 0
+    with pytest.raises(ValueError, match="0 pending task.* but 1 scheduled step"):
+        artifact.from_obj(payload)
+    header["pending_tasks"] = 2  # the other task recorded something, so it has no scheduled step
+    assert artifact.from_obj(payload).trace.schedule_graph.pending_tasks == 2
+    nt.trace.schedule_graph.pending_tasks = 0  # changed after construction
+    with pytest.raises(ValueError, match="0 pending task.* but 1 scheduled step"):
+        artifact.checked_dumps(nt)
+
+
 def test_a_malformed_fingerprint_is_rejected():
     payload = json.loads(_checked_artifact_text())
     payload["trace"]["trace"]["schedule_graph"]["fingerprint"] = "md5:abc"
@@ -649,7 +1185,12 @@ def test_a_malformed_fingerprint_is_rejected():
         artifact.from_obj(payload)
 
 
-@pytest.mark.parametrize("text", [_held_artifact_text, _checked_artifact_text], ids=["scheduled", "header-only"])
+@pytest.mark.parametrize(
+    "text",
+    [_held_artifact_text, _checked_artifact_text, _v7_graph_artifact_text, _v9_graph_artifact_text,
+     _counted_artifact_text],
+    ids=["scheduled", "header-only", "v7", "v9", "counted"],
+)
 def test_ladybug_round_trip_is_byte_stable_and_stores_the_header(tmp_path, text):
     pytest.importorskip("ladybug", reason="requires the [cypher] extra")
     from tracegraph.store.ladybug import LadybugStore
@@ -996,8 +1537,9 @@ def test_cli_ingest_reports_the_task_a_kill_left_unwritten(killed_run, tmp_path,
     assert res.exit_code == 0, res.output
     nt = artifact.load(out)
     assert [s.name for s in nt.steps if s.source is StepSource.SCHEDULED] == ["y"]
-    assert json.loads(out.read_text())["schema_version"] == 7
-    assert json.loads(artifact.dumps(without_provenance(nt)))["schema_version"] == 6
+    assert json.loads(out.read_text())["schema_version"] == 10
+    assert json.loads(artifact.dumps(_without_count(nt)))["schema_version"] == 7
+    assert json.loads(artifact.dumps(without_provenance(_without_count(nt))))["schema_version"] == 6
 
     text = _inspect(monkeypatch, out)
     assert "y  ◌ scheduled\n" in text
@@ -1022,6 +1564,34 @@ def test_cli_ingest_without_graph_keeps_the_fixture_bytes(tmp_path, monkeypatch)
     assert hashlib.sha256(stripped).hexdigest() == _FIXTURE_ARTIFACT_SHA256
     text = _inspect(monkeypatch, out)
     assert hashlib.sha256(text.encode()).hexdigest() == _FIXTURE_INSPECT_SHA256
+
+
+def test_cli_check_decides_completion_by_exit_code(killed_run, tmp_path):
+    module, db = killed_run
+    finished = tmp_path / "finished.sqlite"
+    env = {key: value for key, value in os.environ.items() if key != "TRACEGRAPH_TEST_KILL"}
+    subprocess.run([sys.executable, str(module), str(finished)], env=env, check=True)
+    held, plain, done = (tmp_path / f"{name}.json" for name in ("held", "plain", "done"))
+    graph = ["--graph", f"{module}:graph"]
+    for source, out, extra in ((db, held, graph), (db, plain, []), (finished, done, graph)):
+        args = ["ingest", "--sqlite", str(source), "-t", "k", "-o", str(out), *extra]
+        assert runner.invoke(cli_app, args).exit_code == 0
+
+    def run(path):
+        report = tmp_path / "report.json"
+        res = runner.invoke(cli_app, ["check", str(path), "--baseline", str(plain),
+                                      "--rule", "run-complete", "--json-out", str(report)])
+        return res, json.loads(report.read_text())["rules"][0]
+
+    res, rule = run(done)
+    assert res.exit_code == 0 and "limitation: Nothing was left to run" in " ".join(res.output.split())
+    assert rule["evidence"] == [] and rule["limitations"] == [check.COMPLETION_LIMITATION]
+    res, rule = run(held)
+    assert res.exit_code == 1 and '{"pending_tasks": 2}' in res.output
+    assert rule["evidence"] == [{"pending_tasks": 2}]
+    res, rule = run(plain)
+    assert res.exit_code == 3
+    assert "ingested without --graph" in rule["reasons"][0]
 
 
 def test_cli_ingest_without_graph_is_unchanged(killed_run, tmp_path):
