@@ -304,6 +304,15 @@ retry: search → retry:search → search
 1 match(es) across 1 trace(s)
 ```
 
+The answers of `query` and `diff` cover what was recorded, and the exit code follows them.
+When nothing matched, `query` says on stderr how many of the traces searched may hold a match that
+is not visible: a step or a failure may be missing, or a value the pattern reads is unknown, as the
+message is for `timeout` after `--redact-errors`. When something matched it says nothing about the
+traces that did not. `diff` names on stderr a run that may be missing a step, with the capture gap
+that says so. Neither warns about a gap in the causal edges between recorded steps, such as
+`otlp.graph_parent_fallback`. `check` is the command whose verdict and exit code take all of this
+into account.
+
 The official `tool-retry-failure@v2` matches three consecutive causal steps:
 `TOOL X → CHAIN retry:* → TOOL X (ERROR)`. The producer must supply the explicit
 retry marker and the endpoint must name the same tool. This strict pattern is review-exportable.
@@ -504,7 +513,8 @@ What the exports measured look like, and what follows from it:
     the root unless a span link gives it a cause;
   - the trace records `otlp.missing_span_parent`, counted per such span, and `inspect`,
     `explain`, `query --explain`, `analyze` and the incident memo say that a step is missing.
-    Which steps lost a parent is not recorded, and a duration is a lower bound;
+    Which steps lost a parent is not recorded, and a duration is a lower bound. `diff`, and
+    `query` when nothing matched, say that a step may be missing;
   - `check` gives `INSUFFICIENT_EVIDENCE` for every rule the missing step could change;
   - `analyze --baseline` refuses the comparison (exit 2) when either side has the gap, and
     points to `check`;

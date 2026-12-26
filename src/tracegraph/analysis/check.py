@@ -21,7 +21,8 @@ Two facts shape every rule:
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from typing import Final, Literal
@@ -31,7 +32,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tracegraph._atomic_write import write_text_atomic
 from tracegraph.analysis.ahu import default_label, diff as tree_diff, structure_only
 from tracegraph.analysis.diagnose import _ALIAS, _digest, _display_name, _safe
-from tracegraph.analysis.patterns import PRESETS, PathPattern, StepPredicate, build_index, find_matches
+from tracegraph.analysis.patterns import (
+    PRESETS,
+    PathPattern,
+    StepPredicate,
+    build_index,
+    find_matches,
+    has_match,
+)
 from tracegraph.model import (
     CAPTURE_GAP_CODES,
     HEURISTIC_EDGE_GAP_CODES,
@@ -225,6 +233,12 @@ def _gap_hides(nt: NormalizedTrace, effect: frozenset[str]) -> bool:
     return bool(codes & effect) or bool(codes - CAPTURE_GAP_CODES)
 
 
+def _step_omitting_codes(nt: NormalizedTrace) -> list[str]:
+    """The trace's gaps that may omit a step, a code this build does not know included."""
+    codes = _gap_codes(nt)
+    return sorted((codes & _MAY_OMIT_STEPS) | (codes - CAPTURE_GAP_CODES))
+
+
 def _signature_known(step: Step) -> bool:
     return _known(step, "kind") and _known(step, "name")
 
@@ -312,6 +326,51 @@ def _could_be_hidden(
             if unknown and _satisfies_known(pred, step):
                 return True
     return False
+
+
+@dataclass(frozen=True)
+class _Possible(StepPredicate):
+    """A predicate that a step's unknown fields are assumed to satisfy."""
+
+    unnamed: bool = False  # only a step whose name is unknown
+
+    def matches(self, step: Step) -> bool:
+        return _satisfies_known(self, step) and not (self.unnamed and _known(step, "name"))
+
+
+def _possible_patterns(pattern: PathPattern) -> Iterator[PathPattern]:
+    """Patterns that together match every path ``pattern`` could, were unknown fields known.
+
+    A back-reference holds either between the names as recorded, which the matcher compares, or
+    because one of the two names is unknown. Those are separate patterns, so that a trace of many
+    distinct names is not walked pair by pair. The latter drop every back-reference and do not
+    ask whether one name could satisfy both predicates. With several back-references, or one to
+    a predicate that also sets a name, neither of which a preset has, they could match too much
+    but not too little.
+    """
+    preds = [_Possible(**vars(pred)) for pred in pattern.steps]
+    yield PathPattern(tuple(preds))
+    free = [replace(pred, same_name_as=None) for pred in preds]
+    for i, pred in enumerate(pattern.steps):
+        if pred.same_name_as is not None:
+            for k in (i, pred.same_name_as):
+                yield PathPattern(tuple(
+                    replace(p, unnamed=True) if n == k else p for n, p in enumerate(free)
+                ))
+
+
+def _match_may_be_invisible(nt: NormalizedTrace, pattern: PathPattern) -> bool:
+    """Whether "no match" on this trace may be wrong: what ``query`` discloses.
+
+    Either a gap may hide a step or a failure, or the recorded causal paths hold a match once
+    unknown fields are given the benefit of the doubt. The second part runs the matcher itself,
+    so hops, gaps and distinct steps count as they do in a query. That makes it narrower than
+    :func:`_could_be_hidden`, which looks at each predicate alone.
+    """
+    if _gap_hides(nt, _MAY_HIDE_FAILURES):
+        return True
+    index = build_index(nt)
+    return any(has_match(nt, possible, index=index) for possible in _possible_patterns(pattern))
 
 
 # --- context and preconditions ---------------------------------------------------------------
@@ -550,7 +609,7 @@ def _topology_rule(
     if current.trace.schedule_graph != baseline.trace.schedule_graph:
         reasons.append("the traces were read against different compiled graphs")
     for label, nt in (("current", current), ("baseline", baseline)):
-        if _gap_hides(nt, _MAY_OMIT_STEPS):
+        if _step_omitting_codes(nt):
             reasons.append(f"{label}: some steps may be missing from the artifact")
     if compare == "labels":
         for label, nt in (("current", current), ("baseline", baseline)):

@@ -36,6 +36,7 @@ from tracegraph._atomic_write import write_text_atomic
 from tracegraph.input_validation import json_lines, loads as load_json
 from tracegraph.analysis import PRESETS
 from tracegraph.analysis import check as regression_check
+from tracegraph.analysis.check import _match_may_be_invisible, _step_omitting_codes
 from tracegraph.analysis.diagnose import (
     HEURISTIC_PARENT_FIDELITY_WARNING,
     MISSING_PARENT_FIDELITY_WARNING,
@@ -1273,6 +1274,8 @@ def _note_fallback() -> None:
 class _QueryPass:
     n_traces: int = 0
     total: int = 0
+    #: Traces whose "no match" may be wrong. Counted by ``query`` only while nothing has matched.
+    may_hide: int = 0
     matches: list[Match] = field(default_factory=list)
     traces: dict[str, NormalizedTrace] = field(default_factory=dict)  # what --explain renders
     # Scan state, read once every file has been loaded.
@@ -1376,6 +1379,8 @@ def _query_file(
     room = None if limit is None else max(limit - len(scan.matches), 0)
     try:
         found, count, fell_back = _match_trace(nt, pattern, backend, room=room)
+        if not scan.total and not count and _match_may_be_invisible(nt, pattern):
+            scan.may_hide += 1
     except MemoryError:
         raise
     except Exception as exc:  # noqa: BLE001 - re-raised by _query_pass, in today's order
@@ -2065,7 +2070,8 @@ def diff(
 ) -> None:
     """Structurally diff two runs (rooted-tree isomorphism over the derived tree).
 
-    Exits 0 when isomorphic, 1 when not (so CI can gate on structural regressions).
+    Exits 0 when isomorphic, 1 when not (so CI can gate on structural regressions). A run that
+    may be missing a step is named on stderr; the verdict covers the recorded steps only.
     """
     nt_a, nt_b = _load(a), _load(b)
     console.print(f"[dim]Derived TREE_PARENT comparison; lossy steps: A={sum(s.projection_lossy for s in nt_a.steps)}, B={sum(s.projection_lossy for s in nt_b.steps)}[/]")
@@ -2075,6 +2081,15 @@ def diff(
         result = tree_diff(nt_a, nt_b, structure_only, display_label=default_label)
     else:
         result = tree_diff(nt_a, nt_b)
+    incomplete = [
+        f"run {run} may be missing a step ({', '.join(codes)})"
+        for run, codes in (("A", _step_omitting_codes(nt_a)), ("B", _step_omitting_codes(nt_b)))
+        if codes
+    ]
+    if incomplete:
+        _print_diagnostic(
+            f"warning: {'; '.join(incomplete)}. The verdict covers the recorded steps only."
+        )
     if result.identical:
         console.print("[green]IDENTICAL[/] — the two runs are structurally isomorphic.")
         raise typer.Exit(0)
@@ -2129,7 +2144,10 @@ def query(
              "instead of skipping it with a warning.",
     ),
 ) -> None:
-    """Find a causal pattern across one or many traces. Exits 1 if no match is found."""
+    """Find a causal pattern across one or many traces. Exits 1 if no match is found.
+
+    When nothing matches, stderr says how many traces may hold a match that is not visible.
+    """
     pattern = PRESETS.get(preset)
     if pattern is None:
         raise typer.BadParameter(
@@ -2154,6 +2172,12 @@ def query(
         )
         if not matches:
             console.print("[dim]no matches[/]")
+            if found.may_hide:
+                _print_diagnostic(
+                    f"warning: {found.may_hide} of {found.n_traces} trace(s) searched may hold a "
+                    "match that is not visible: a step or a failure may be missing, or a value "
+                    "this pattern reads is unknown."
+                )
             raise typer.Exit(1)
 
         # Lazily build stores only for the traces that actually appear in the (possibly
