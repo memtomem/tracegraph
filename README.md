@@ -114,7 +114,7 @@ Frequently-used options, beyond `--out` / `--json-out`:
 | `--backend` | `query` | Use the optional LadybugDB Cypher accelerator instead of the pure-Python matcher. |
 | `--strict` | `query`, `summarize`, `export-review-candidates` | Fail with exit 2 when a directory holds a `*.json` file that is not a valid artifact, instead of skipping it with a warning. With `summarize` and `export-review-candidates`, also fail when a directory holds the `--out` file under another name in another directory (a hardlink), instead of leaving it out with a warning. Use it in CI gates, where a skipped corrupt run would otherwise read as "no match". |
 | `--strict` | `ingest-otlp --out-dir` | Write nothing and exit 2 when any trace of the export cannot be read. |
-| `--allow-missing-parents` | `ingest-otlp`, `analyze`, `check` | Read an OTLP trace in which a span names a parent span that is not in the export, instead of refusing it. The span is kept without that parent and the trace records `otlp.missing_span_parent`: a step is missing. No effect on an artifact or a Phoenix export. |
+| `--allow-missing-parents` | `ingest-otlp`, `analyze`, `check` | Read an OTLP trace in which a span names a parent span that is not in the export, instead of refusing it. The span is kept without that parent and the trace records `otlp.missing_span_parent`: a step is missing. A trace that declares `graph.node.parent_id`, or in which such a span fills both `parentSpanId` and `parent_span_id`, is still refused. No effect on an artifact or a Phoenix export. |
 | `--rule` | `check` | Rule to evaluate, repeatable; there is no default rule set. |
 
 ### Regression check
@@ -322,8 +322,8 @@ The generic matcher still supports gaps and back-references. With `--backend lad
 patterns without a gap and of at most six predicates run as Cypher; every other pattern runs
 on the Python matcher, with the same results. A gap makes LadybugDB enumerate every causal
 path within it, which grows exponentially once steps have several causes. LadybugDB cannot
-store a lone surrogate (JSON `"\ud800"`), so an artifact with one in a text field is refused
-(exit 2, also inside a directory); the default backend reads it.
+store a lone surrogate (JSON `"\ud800"`), so an artifact with one in a name, id, timestamp, source
+kind or error message is refused (exit 2, also inside a directory); the default backend reads it.
 
 Every shipped preset has a stable `pattern_id` and positive integer `pattern_version`, shown
 as `pattern-id@vN` by `presets` and `query`. Increment the version when match semantics or
@@ -460,7 +460,7 @@ three, and in the requests measured the input count included cached tokens.
 
 `analyze --baseline` gives a token or cost delta when every step of both traces carries the
 value, or when both traces carry usage on model-call steps only (`LLM`, `EMBEDDING`,
-`RERANKER`) and every one of those steps carries the value. Claude Code traces are the second
+`RERANKER`) and every one of those steps carries the value. Token totals must also fit signed 64 bits. Claude Code traces are the second
 case, so a failed request without counts withholds their deltas. The second case also does not
 apply, to tokens or to cost, when a step of another kind carries any count, cost or currency,
 or when usage elsewhere could be hidden: a step whose kind was not read or is `UNKNOWN`, a step

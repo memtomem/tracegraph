@@ -123,7 +123,7 @@ Bash (step 4) [error] ShellError
 
 ## 4. Collect every session
 
-Merge the keys of `telemetry.json` into the `env` block of `~/.claude/settings.json`. This turns
+Merge the entries inside `env` in `telemetry.json` into the `env` block of `~/.claude/settings.json`. This turns
 the export on for every session that reads those settings, not only the terminal you are in.
 Sessions already open have to be restarted.
 
@@ -134,7 +134,7 @@ what is there. Some traces may be reported as unreadable:
 - An ended prompt can lack a span for good. `--allow-missing-parents` reads it and records that a
   step is missing.
 
-One day of heavy use on one machine (885 prompts) made a file of 12 MB, and `ingest-otlp` refuses a file over
+One day of heavy use on one machine (885 prompts) made a file of 12 MB, and `ingest-otlp` by default refuses a file over
 256 MiB. To begin a new file, stop the Collector and repeat step 1 with **a new directory** in
 `TRACES`. Do not rename the file and start again in the same directory: with Docker Desktop the
 Collector was observed to go on writing into the renamed file.
