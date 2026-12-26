@@ -87,7 +87,7 @@ tool-failure@v1: {kind=TOOL, status=error}  (over 1 trace(s))
 ```
 
 `no matches` with exit code 1 means that no failed tool call was found, not that the command broke.
-A warning after it counts the traces in which one could be missing from the record.
+If a warning follows, it counts the traces in which one could be missing from the record.
 
 Look at that trace, using the id printed for yours:
 

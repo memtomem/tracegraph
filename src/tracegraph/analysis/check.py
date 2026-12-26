@@ -21,7 +21,8 @@ Two facts shape every rule:
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from typing import Final, Literal
@@ -31,7 +32,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tracegraph._atomic_write import write_text_atomic
 from tracegraph.analysis.ahu import default_label, diff as tree_diff, structure_only
 from tracegraph.analysis.diagnose import _ALIAS, _digest, _display_name, _safe
-from tracegraph.analysis.patterns import PRESETS, PathPattern, StepPredicate, build_index, find_matches
+from tracegraph.analysis.patterns import (
+    PRESETS,
+    PathPattern,
+    StepPredicate,
+    build_index,
+    find_matches,
+    iter_matches,
+)
 from tracegraph.model import (
     CAPTURE_GAP_CODES,
     HEURISTIC_EDGE_GAP_CODES,
@@ -320,20 +328,49 @@ def _could_be_hidden(
     return False
 
 
-def _match_may_be_invisible(
-    nt: NormalizedTrace, pattern: PathPattern, constrained: list[set[str]]
-) -> bool:
+@dataclass(frozen=True)
+class _Possible(StepPredicate):
+    """A predicate that a step's unknown fields are assumed to satisfy."""
+
+    unnamed: bool = False  # only a step whose name is unknown
+
+    def matches(self, step: Step) -> bool:
+        return _satisfies_known(self, step) and not (self.unnamed and _known(step, "name"))
+
+
+def _possible_patterns(pattern: PathPattern) -> Iterator[PathPattern]:
+    """Patterns that together match every path ``pattern`` could, were unknown fields known.
+
+    A back-reference holds either between the names as recorded, which the matcher compares, or
+    because one of the two names is unknown. Those are separate patterns, so that a trace of many
+    distinct names is not walked pair by pair. The latter drop every back-reference: with more
+    than one, which no preset has, they could match too much but not too little.
+    """
+    preds = [_Possible(**vars(pred)) for pred in pattern.steps]
+    yield PathPattern(tuple(preds))
+    free = [replace(pred, same_name_as=None) for pred in preds]
+    for i, pred in enumerate(pattern.steps):
+        if pred.same_name_as is not None:
+            for k in (i, pred.same_name_as):
+                yield PathPattern(tuple(
+                    replace(p, unnamed=True) if n == k else p for n, p in enumerate(free)
+                ))
+
+
+def _match_may_be_invisible(nt: NormalizedTrace, pattern: PathPattern) -> bool:
     """Whether "no match" on this trace may be wrong: what ``query`` discloses.
 
-    Narrower than :func:`_could_be_hidden`, which looks at each predicate alone. When no gap may
-    hide a step or a failure, a match needs a recorded step for every predicate, so one that no
-    step can satisfy rules it out. Without that, a LangGraph run with no failure would count,
-    because its loop checkpoints have no known kind or name.
+    Either a gap may hide a step or a failure, or the recorded causal paths hold a match once
+    unknown fields are given the benefit of the doubt. The second part runs the matcher itself,
+    so hops, gaps and distinct steps count as they do in a query. That makes it narrower than
+    :func:`_could_be_hidden`, which looks at each predicate alone.
     """
     if _gap_hides(nt, _MAY_HIDE_FAILURES):
         return True
-    return _could_be_hidden(nt, pattern, _constrained_fields=constrained) and all(
-        any(_satisfies_known(pred, step) for step in nt.steps) for pred in pattern.steps
+    index = build_index(nt)
+    return any(
+        next(iter_matches(nt, possible, index=index), None) is not None
+        for possible in _possible_patterns(pattern)
     )
 
 

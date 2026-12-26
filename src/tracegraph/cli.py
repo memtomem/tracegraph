@@ -36,7 +36,7 @@ from tracegraph._atomic_write import write_text_atomic
 from tracegraph.input_validation import json_lines, loads as load_json
 from tracegraph.analysis import PRESETS
 from tracegraph.analysis import check as regression_check
-from tracegraph.analysis.check import _constrained, _match_may_be_invisible, _step_omitting_codes
+from tracegraph.analysis.check import _match_may_be_invisible, _step_omitting_codes
 from tracegraph.analysis.diagnose import (
     HEURISTIC_PARENT_FIDELITY_WARNING,
     MISSING_PARENT_FIDELITY_WARNING,
@@ -1310,13 +1310,10 @@ def _query_pass(
     """
     discovered, _ = _discover_artifacts(paths)
     scan = _QueryPass()
-    constrained = _constrained(pattern)
     try:
         for f, explicit in discovered:
             failed = scan.failure is not None
-            _query_file(
-                scan, f, explicit, pattern, constrained, backend, limit=limit, keep_traces=keep_traces
-            )
+            _query_file(scan, f, explicit, pattern, backend, limit=limit, keep_traces=keep_traces)
             if not failed and scan.failure is not None:
                 _release_frames(scan.failure)
     except BaseException:
@@ -1357,7 +1354,6 @@ def _query_file(
     f: Path,
     explicit: bool,
     pattern,
-    constrained: list[set[str]],
     backend: QueryBackend,
     *,
     limit: int | None,
@@ -1383,7 +1379,7 @@ def _query_file(
     room = None if limit is None else max(limit - len(scan.matches), 0)
     try:
         found, count, fell_back = _match_trace(nt, pattern, backend, room=room)
-        if not scan.total and not count and _match_may_be_invisible(nt, pattern, constrained):
+        if not scan.total and not count and _match_may_be_invisible(nt, pattern):
             scan.may_hide += 1
     except MemoryError:
         raise
@@ -2179,8 +2175,8 @@ def query(
             if found.may_hide:
                 _print_diagnostic(
                     f"warning: {found.may_hide} of {found.n_traces} trace(s) searched may hold a "
-                    "match that is not visible: a step may be missing, or a value this pattern "
-                    "reads is unknown."
+                    "match that is not visible: a step or a failure may be missing, or a value "
+                    "this pattern reads is unknown."
                 )
             raise typer.Exit(1)
 
