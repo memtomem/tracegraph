@@ -687,8 +687,8 @@ def _completion_rule(
             "current: the number of tasks left to run was not recorded: the artifact was written "
             "before schema version 10 (re-ingest with this release), the thread has no root "
             "checkpoint or lost it during ingest, LangGraph's task list is not reliable for this kind of "
-            "graph, or it is empty although a task's result was never applied or the saver gave no "
-            "pending writes"
+            "graph, or it is empty although a task's result was never applied or the saver omitted "
+            "`pending_writes`"
         ], []
     if graph.pending_tasks:
         return "FAIL", [], [CompletionEvidence(pending_tasks=graph.pending_tasks)]

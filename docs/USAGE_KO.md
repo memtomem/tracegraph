@@ -221,7 +221,8 @@ LangGraph의 목록이 실제로 실행할 task와 다른 것이 확인된 그�
 `Pregel`(functional API 포함), 이름 있는 키가 아니라 값 하나를 입력으로 받는 노드가 있는 그래프(`StateGraph(int)`),
 아무도 쓰기 전부터 켜져 있는 trigger가 있는 그래프(예: 빈 노드 목록을 기다리는 join, `add_edge([], "b")`)입니다. root checkpoint가 없거나 ingest 도중 가장 새 checkpoint가 지워진 thread에도 기록하지 않습니다. 나열된 task가 없는데
 가장 새 root checkpoint에 적용되지 않은 task 결과가 남아 있을 때도 같습니다. 병렬 쓰기 충돌로 실패한 실행 일부가 이렇게
-남습니다.
+남습니다. Python API에서 saver가 선택 필드인 `pending_writes`를 빼고 주면 그런 결과가 있는지 알 수 없으므로 역시 기록하지
+않습니다.
 
 PASS는 마지막 호출이 정상 반환했거나 실패한 step이 없다는 뜻이 아닙니다. 마지막 노드가 recursion limit에 딱 맞춰
 끝나면 `GraphRecursionError`가 나도 남은 task는 없습니다. `failures-not-increased`도 이 경우는 잡지 못합니다.

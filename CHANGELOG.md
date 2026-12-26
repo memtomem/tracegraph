@@ -27,7 +27,8 @@ explicitly.
   that loses its newest one during ingest, a
   `Pregel` built without `StateGraph`, a graph with a node whose input is one value instead of
   named keys, or a graph with a trigger that is set before anything wrote to it (a join over no
-  nodes), nor when nothing is listed although a task's result was never applied; those artifacts, artifacts ingested without `--graph` and
+  nodes), nor when nothing is listed although a task's result was never applied or the saver
+  omits `pending_writes`; those artifacts, artifacts ingested without `--graph` and
   existing files keep their version and bytes. The topology rules of `check` compare the
   graphs and ignore the number, so `topology-unchanged:shape` can still compare an old artifact with
   a new one. (#205)

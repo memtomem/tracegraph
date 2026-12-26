@@ -186,7 +186,8 @@ one value instead of named keys (`StateGraph(int)`), and a graph with a trigger 
 anything wrote to it, such as a join over no nodes (`add_edge([], "b")`). Nor is one recorded for a
 thread without a root checkpoint or whose newest one is deleted during ingest, or when nothing is listed although the newest root checkpoint
 holds a task's result that was never applied, as some runs that failed on conflicting parallel
-writes leave it.
+writes leave it. In Python, the same holds when a saver omits the optional `pending_writes`, which
+would show such a result.
 
 The `--json-out` report is `tracegraph.check` v1 (`contracts/check-report.schema.json`), bound
 to both canonical artifact digests and each rule's id, version and parameters.
