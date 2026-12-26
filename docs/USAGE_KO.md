@@ -418,8 +418,7 @@ Phoenix pipeline은 정상 관찰 데이터를 받고, tracegraph pipeline은 bo
 
 내 컴퓨터에서 Claude Code trace를 모아 실패한 도구 호출을 찾는 순서입니다. 출력 예시와 각 단계의 이유는
 [Claude Code quick start](claude-code-quick-start.md)(영문)에 있습니다. Docker, 이 저장소의 체크아웃,
-0.11.0보다 새로운 tracegraph가 필요합니다. PyPI에 새 버전이 나오기 전에는 체크아웃에서
-`uv run tracegraph`로 실행하세요. macOS의 Docker Desktop에서 확인한 절차입니다.
+tracegraph 0.12.0 이상이 필요합니다. macOS의 Docker Desktop에서 확인한 절차입니다.
 
 **1. Collector를 켭니다.** Claude Code가 보내는 모든 span에는 이메일 주소와 계정·조직·세션 id가 들어
 있습니다. 이 설정은 그것을 디스크에 쓰기 전에 버리고 tracegraph가 읽는 속성만 남깁니다. 저장소 루트에서
@@ -469,9 +468,9 @@ tracegraph query tool-failure "$TRACES/runs"
 tracegraph analyze "$TRACES/runs/<trace-id>.json"
 ```
 
-**4. 모든 세션에서 모으려면** `telemetry.json`의 키를 `~/.claude/settings.json`의 `env`에 합칩니다. 이 설정을
+**4. 모든 세션에서 모으려면** `telemetry.json`의 `env` 안에 있는 항목을 `~/.claude/settings.json`의 `env`에 합칩니다. 이 설정을
 읽는 모든 세션에 적용되며, 이미 열려 있는 세션은 다시 시작해야 합니다. 새로 쌓인 것을 보려면 `ingest-otlp`를
-다시 실행합니다. 한 컴퓨터에서 하루 프롬프트 885개가 12 MB였고, `ingest-otlp`는 256 MiB를 넘는 파일을
+다시 실행합니다. 한 컴퓨터에서 하루 프롬프트 885개가 12 MB였고, `ingest-otlp`는 기본값으로 256 MiB를 넘는 파일을
 거부합니다. 새 파일로 시작하려면 Collector를 멈추고 `TRACES`를 **새 디렉터리**로 바꿔 1번을 다시 실행하세요.
 파일 이름만 바꾸고 같은 디렉터리에서 다시 켜면, Docker Desktop에서 Collector가 이름을 바꾼 옛 파일에 계속 쓰는
 것이 관측됐습니다. 재부팅하면 Collector는 저절로 켜지지 않으며, 꺼져 있는 동안의 span은 사라지고,
@@ -522,7 +521,7 @@ span이 아니라 요청 event의 속성으로 적고 있고, 실패한 요청�
 
 `analyze --baseline`은 두 경우에 토큰·비용 차이(delta)를 냅니다. 두 trace의 모든 step에 값이 있을 때, 또는
 두 trace 모두 사용량이 모델 호출 step(`LLM`, `EMBEDDING`, `RERANKER`)에만 있고 그 step마다 값이 있을
-때입니다. Claude Code trace는 두 번째 경우이므로, 값을 보내지 않은 실패 요청이 있으면 차이를 내지
+때입니다. 토큰 합계는 부호 있는 64비트 안에 들어야 합니다. Claude Code trace는 두 번째 경우이므로, 값을 보내지 않은 실패 요청이 있으면 차이를 내지
 않습니다. 다른 종류의 step에 토큰 수·비용·통화 중 하나라도 있으면 토큰과 비용 모두에 두 번째 경우를 적용하지
 않습니다. 다른 곳의 사용량이 가려졌을 수 있을 때도 같습니다. 종류를 읽지 못했거나 `UNKNOWN`인 step, 빠졌을 수
 있는 step, 버려진 토큰 수·세부 비용·통화가 있거나 아티팩트에 capture 기록이 없는 경우입니다. 두 번째 경우로만
@@ -565,7 +564,8 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
   승인된 `claude_code.tool.blocked_on_user` span만 있고 `claude_code.tool` span과 execution span이 없어서,
   그 호출이 실행됐는지 trace로는 알 수 없습니다. Claude Code가 그 span을 빼는 이유는 확인되지 않았습니다.
   그런 span이 있는 trace는 전과 같이 불완전한 export로 거부되며, `ingest-otlp`·`analyze`·`check`에
-  `--allow-missing-parents`를 주면 읽습니다. 이때:
+  `--allow-missing-parents`를 주면 읽습니다. 다만 `parentSpanId`와 `parent_span_id`를
+  둘 다 채운 span에서 `parentSpanId`가 가리키는 parent가 없으면 옵션을 줘도 거부합니다. 읽을 때는:
   - 그 span은 parent 없이 남습니다. 대신하는 edge를 만들지 않으므로, span link가 원인을 주지 않는 한 root
     옆에 따로 섭니다.
   - trace에 `otlp.missing_span_parent` gap이 그런 span 수만큼 기록되고,
@@ -619,8 +619,8 @@ Python matcher로 실행하고, stderr에 `LadybugDB does not run patterns with 
 predicates` 안내를 출력합니다. 결과는 같습니다. gap이 있으면 LadybugDB가 그 범위 안의 인과
 경로를 모두 열거하는데, step마다 원인이 여럿이면 경로 수가 지수적으로 늘기 때문입니다.
 
-LadybugDB는 짝이 없는 서로게이트 문자(JSON `"\ud800"`)를 저장할 수 없습니다. 텍스트 필드에 이 문자가
-있는 artifact는 거부하며(exit 2), 디렉터리 안에 하나만 있어도 건너뛰지 않고 명령 전체가
+LadybugDB는 짝이 없는 서로게이트 문자(JSON `"\ud800"`)를 저장할 수 없습니다. step의 이름·id·`ts`·오류 메시지나 trace의 id·source kind에
+이 문자가 있는 artifact는 거부하며(exit 2), 디렉터리 안에 하나만 있어도 건너뛰지 않고 명령 전체가
 실패합니다. 기본 백엔드는 이런 artifact도 읽습니다.
 
 ## 리뷰 후보·인시던트 메모 내보내기

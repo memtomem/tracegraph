@@ -1,6 +1,33 @@
 # Tracegraph handoff
 
-## 현재 전달 상태 — 2026-12-25, `a1a13cf`(v0.11.0) 기준, 0.11.0 뒤 변경과 열린 이슈는 `d55a2e5`(#234)까지 갱신 (Asia/Seoul)
+## 현재 전달 상태 — 2026-12-26, 0.12.0 준비, `ef5cdd6`(#246) 기준 (Asia/Seoul)
+
+0.11.0(`a1a13cf`) 뒤의 변경을 0.12.0으로 묶었다. #234까지의 PR은 아래 0.11.0 절의 표에 있고, 그 뒤에 착지한 것은 다음과 같다.
+
+| PR | merge | 내용 |
+| --- | --- | --- |
+| #237 | `b6b39d2` | 0.11.0 뒤 변경 기록(문서만) |
+| #239 | `e7687fa` | Claude Code quick start와 Collector 설정 `examples/otel-collector-claude-code.yaml` |
+| #241 | `0118b6b` | #216: 부호 있는 64비트를 넘는 토큰 합계를 내지 않는다. 전에는 아주 긴 합계에서 traceback으로 끝났다 |
+| #240 | `7b64dfb` | #238: 빈 `parentSpanId`를 건너뛰고 `parent_span_id`를 읽는다. Phoenix의 `parent_id`·`parentId`도 같다 |
+| #244 | `9793476` | #230: `query`의 `no matches`와 `diff`가 놓쳤을 수 있는 것을 stderr에 알린다 |
+| #245 | `4e76140` | #215: `--backend ladybug`가 짝 없는 서로게이트를 exit 2로 거부한다 |
+| #246 | `ef5cdd6` | lock에서 `orjson`을 뺐다(Dependabot #16·#17·#18). 배포 패키지는 그대로다 |
+
+- **0.12.0은 minor다.** 새 옵션(`ingest-otlp --out-dir`, `--allow-missing-parents`)과 새 capture gap `otlp.missing_span_parent`가 있고,
+  전에 읽던 입력 일부를 거부한다. artifact·report·review-candidate schema 버전과 `pyproject.toml`의 의존성 범위는 0.11.0과 같다.
+- **업그레이드 주의**는 `CHANGELOG.md` `## 0.12.0`의 "Before you upgrade"에 있다. 배포된 0.11.0과 준비 빌드를 나란히 설치해 확인했다.
+- **배포 절차**는 [릴리스 런북](releasing.md)이다. `pypi` 환경 승인은 소유자가 한다. 배포 결과는 배포한 뒤 이 절에 적는다.
+
+### 남은 결정과 후속 항목
+
+1. **열린 이슈 3개.** #205(LangGraph 완료 여부 `check` 규칙), #242(`inspect`·`explain`·`analyze`가 step을 숨길 수 있는 gap의 일부만
+   알린다), #243(실패일 수 있는 step이 없어도 `check`·`summarize`가 match가 숨었을 수 있다고 본다. 소유자 결정이 필요하다).
+2. **`meteorjson` 유지보수 기한.** README가 약속한 기한은 2027-05-31이다(아래 0.11.0 절의 항목 4).
+
+---
+
+## 이전 전달 상태 — 2026-12-25, `a1a13cf`(v0.11.0) 기준, 0.11.0 뒤 변경과 열린 이슈는 `d55a2e5`(#234)까지 갱신 (Asia/Seoul)
 
 0.10.0(`263f980`) 뒤에 제품 PR 4건(#208·#210·#212·#214), 테스트 PR 1건(#218), 문서·lock PR 5건(#201·#202·#206·#209·#211),
 보안 권고 수정 1건이 착지했다. 0.11.0 준비 PR(#219, `a1a13cf`)로 배포했다. 이 절은 준비 PR이 쓴 내용에 배포 기록과 0.11.0 뒤 변경을 덧붙였다.
@@ -25,7 +52,7 @@
 | 권고문 fork PR #1 | `40e5195` | GHSA-p537-6gx2-cw8p: msgpack 상한을 2048/256에서 1024/128로 낮춘다. 권고문 화면에서 병합했고, 트리는 리뷰한 `fdb6ffe`와 같다 |
 | #219 | `a1a13cf` | 0.11.0 준비: 버전·lock, `CHANGELOG.md` `## 0.11.0 - 2026-12-25`, 이 절 |
 
-### 0.11.0 뒤 착지한 변경(미배포)
+### 0.11.0 뒤 착지한 변경(#234까지, 0.12.0에 포함)
 
 | PR | merge | 내용 |
 | --- | --- | --- |
@@ -67,9 +94,9 @@
 
 ### 남은 결정과 후속 항목
 
-1. **다음 릴리스:** 0.11.0 이후 미배포 제품 변경은 #220·#226·#227·#228·#232·#233·#236·#234의 8건이다(`CHANGELOG.md`의 `## Unreleased`).
+1. **다음 릴리스(#234 시점의 기록, 현재 상태는 위 0.12.0 절):** 0.11.0 이후 미배포 제품 변경은 #220·#226·#227·#228·#232·#233·#236·#234의 8건이다(`CHANGELOG.md`의 `## Unreleased`).
    절차는 [릴리스 런북](releasing.md)이고, `pypi` 환경 승인은 소유자가 한다.
-2. **열린 이슈 4개.** #205(LangGraph 완료 여부 `check` 규칙), #215(`--backend ladybug`의 lone surrogate traceback),
+2. **열린 이슈 4개(#234 시점).** #205(LangGraph 완료 여부 `check` 규칙), #215(`--backend ladybug`의 lone surrogate traceback),
    #216(토큰 합이 4300자리를 넘으면 traceback), #230(capture gap이 step을 숨길 수 있을 때 `query`·`diff`가 알리지 않음).
 3. **Claude Code 실측(2026-12-24, 한 대, 약 19시간, 완결된 trace 588개).** 실패한 도구 호출 50건에서 `analyze`·`summarize`는 "도구 이름 ×
    실패 수" 표보다 더 알려 준 것이 없었다. 명령 종류와 이후 성공 여부를 더하는 후보는 기각했다.

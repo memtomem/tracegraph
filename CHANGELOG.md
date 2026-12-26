@@ -6,13 +6,47 @@ The **artifact** schema version and the **report**/**review-candidate** JSON sch
 separate contracts from this version number; changes to any of them are called out
 explicitly.
 
-## Unreleased
+## 0.12.0 - 2026-12-26
+
+### Before you upgrade
+
+Compared with 0.11.0 on the same input:
+
+- **Some files that were read are now refused**, with exit 2 from `ingest-otlp`, `analyze` and
+  `check`:
+  - a JSON object that repeats a key (#231), and an OTLP object in which both spellings of a
+    container, such as `resourceSpans` and `resource_spans`, hold a value other than `null`
+    (#222). 0.11.0 read one of the two and dropped the other without a message;
+  - an OTLP JSON Lines file whose records are separated by something other than CR or LF, such as
+    U+2028 or a form feed (#225). Write one record per line.
+- **An OTLP span with an empty `parentSpanId` and a value in `parent_span_id`, or a Phoenix span
+  with the same in `parent_id` and `parentId`, is read with that parent** (#238). It was read
+  without one. The artifact can then have other edges and another `artifact_digest`, so ingest
+  both sides again before comparing. On the same two exports, `check --rule topology-unchanged:shape`
+  can go from `PASS` to `FAIL`. A trace can also be refused now, because that parent
+  is missing, malformed or part of a cycle. The other way round, an OTLP trace refused because `graph.node.parent_id`
+  could not be resolved can now be read, with this parent in its place.
+- **`analyze --baseline` can report a token or cost delta where it reported none** (#235). A
+  token total outside signed 64 bits, and any delta that needs it, is unavailable (#216).
+- **`query` and `diff` can write a warning to stderr** (#230). The warning changes neither
+  standard output nor the exit code, so it matters only to a script that treats any stderr
+  output as an error.
+- **`--backend ladybug` exits 2 on a lone surrogate it cannot store, where it exited 1** (#215),
+  and `LadybugStore.from_trace` raises `ValueError`, where it raised `RuntimeError`.
+- **Use one version on artifacts that record `otlp.missing_span_parent`.** On the command line
+  only `--allow-missing-parents` records that gap. 0.11.0 reads such an artifact without knowing
+  the code. Its `analyze` does not say that a step is missing and compares it with a baseline,
+  which this version refuses (exit 2), and its `check` can answer `INSUFFICIENT_EVIDENCE` where
+  this version answers `PASS` or `FAIL`.
+- **`OTLPSpanAdapter.from_json` raises `TypeError` for `bytes` or `bytearray` holding several JSON
+  Lines records** (#225), which it used to read. Decode them first: the declared type is `str`.
 
 ### Added
 
 - **`ingest-otlp --out-dir DIR` ingests every trace of an export**, one artifact each, reading
   the file once. A trace that cannot be read is reported on stderr with its reason and the
-  others are written; `--strict` writes nothing and exits 2 instead. Files of the same name are
+  others are written; `--strict` writes nothing and exits 2 instead. A file that cannot be parsed,
+  or in which no trace can be read, exits 2 with or without `--strict`. Files of the same name are
   replaced, as with `--out`, so the command can be repeated on an export that is still growing.
   Two traces that would share a file name, or an output that is the input, are refused before
   anything is written. Warnings that differ only in their count are printed once, with the
@@ -30,7 +64,8 @@ explicitly.
   `INSUFFICIENT_EVIDENCE`. `analyze --baseline` refuses to compare (exit 2) when either side
   carries the gap and points to `check`; the library raises `ValueError`. A trace in which any
   span declares `graph.node.parent_id` is still refused, because with a span missing a node
-  id no longer names one span. The option does nothing on an artifact, where every reader goes
+  id no longer names one span. So is one in which a span fills both `parentSpanId` and
+  `parent_span_id` and the parent that `parentSpanId` names is missing. The option does nothing on an artifact, where every reader goes
   by the gap the artifact records, and a Phoenix export is refused as before. The artifact schema
   version is unchanged; an older `check` or `summarize` reads the new code as a gap that may
   hide anything, while an older `analyze` compares such an artifact without a warning.
@@ -49,7 +84,8 @@ explicitly.
   step or a failure may be missing or a value the pattern reads is unknown. On 885 real Claude Code
   traces ingested with `--redact-errors`, `query timeout` printed only `no matches`; it now adds
   that 106 of them could not be judged. `diff` names on stderr a run that may be missing a step,
-  with the capture gap, whatever the verdict. Standard output and exit codes are unchanged. (#230)
+  with the capture gap, whatever the verdict. The warnings change neither standard output nor exit
+  codes. (#230)
 - **The documentation no longer says that a refused Claude Code trace is a prompt still
   running.** In a sample of 1,521 traces from one machine, 50 of the 57 refused for a missing
   parent were turns that had ended, missing one tool span; running the command again later
@@ -57,7 +93,7 @@ explicitly.
 - **`analyze --baseline` gives token and cost deltas for traces whose usage sits on model
   calls.** A delta needed the value on every step, so a Claude Code turn that called a tool
   never had one. It is now also given when both traces carry usage on `LLM`, `EMBEDDING` and
-  `RERANKER` steps only and each of those carries the value; a cost still needs the same known
+  `RERANKER` steps only and each of those carries the value; token totals must fit signed 64 bits, and a cost still needs the same known
   currency on both sides and an exact difference. A trace that may hide usage elsewhere keeps
   the old rule, and the two rules are never mixed in one comparison (#235). In the JSON report
   the schema is unchanged: `metric_deltas` holds an integer (tokens) or a decimal string (cost)
@@ -82,7 +118,8 @@ explicitly.
 - **An OTLP JSON Lines export of several records with U+2028, U+2029 or U+0085 inside a string
   is read.** `ingest-otlp`, `analyze` and `check` broke lines at those characters, which JSON
   allows unescaped in a string, and refused the whole file as "not valid JSON". Records are now
-  separated by CR and LF only. (#225)
+  separated by CR and LF only, so a file that used another of these characters between records is
+  refused. (#225)
 - **An OTLP object with both spellings of a container is refused.** When one object held both
   `resourceSpans` and `resource_spans`, or both `scopeSpans` and `scope_spans`, only the first
   was read and the spans under the other disappeared without a message. `ingest-otlp`,
@@ -105,7 +142,8 @@ explicitly.
 - **`--backend ladybug` refuses a lone surrogate instead of ending in a traceback.** LadybugDB
   cannot store one (JSON `"\ud800"`), and `query`, `explain` and `export-review-candidates`
   ended with exit 1, which `query` also returns for no match. They now exit 2 and name the step
-  or trace and the field, also when one artifact of a directory holds it.
+  or trace and the field, also when one artifact of a directory holds it. Values stored as JSON,
+  such as a step's evidence, can hold one and are still read.
   `LadybugStore.from_trace` raises `ValueError`. The memory backend reads such an artifact as
   before. (#215)
 
