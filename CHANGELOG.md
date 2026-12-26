@@ -68,6 +68,11 @@ explicitly.
 
 ### Fixed
 
+- **An empty `parentSpanId` no longer hides the parent that `parent_span_id` names.** The span was
+  read as having no parent, without a message. An empty spelling is now skipped as `null` is, so
+  the other one gives the parent. If that parent is missing the trace is refused, or the gap is
+  recorded with `--allow-missing-parents`, and a malformed one is refused. The same holds for
+  `parent_id` and `parentId` in a Phoenix export, where a missing parent is always refused. (#238)
 - **An OTLP JSON Lines export of several records with U+2028, U+2029 or U+0085 inside a string
   is read.** `ingest-otlp`, `analyze` and `check` broke lines at those characters, which JSON
   allows unescaped in a string, and refused the whole file as "not valid JSON". Records are now
