@@ -159,15 +159,21 @@ def test_discovery_with_a_misreported_descriptor(
 
 
 @macos_only
+@pytest.mark.parametrize("links", [1, 2])
 def test_a_scanned_symlink_to_a_misreported_descriptor_is_left_out(
-    tmp_path, opened, alias, misreported
+    tmp_path, opened, alias, misreported, links
 ):
+    # With a second hardlink it is also named, which is what --strict refuses.
     source, _ = opened
+    if links == 2:
+        (tmp_path / "second-name.json").hardlink_to(source)
     cohort = tmp_path / "cohort"
     kept = _artifact(cohort / "kept.json")
-    (cohort / "scanned.json").symlink_to(alias)
+    scanned = cohort / "scanned.json"
+    scanned.symlink_to(alias)
     misreported()
-    assert cli_mod._discover_artifacts([cohort], exclude=source) == ([(kept, False)], [])
+    named = [scanned] if links == 2 else []
+    assert cli_mod._discover_artifacts([cohort], exclude=source) == ([(kept, False)], named)
 
 
 def _failing(monkeypatch, code):
@@ -193,6 +199,17 @@ def test_another_kind_of_failure_beside_a_descriptor_is_still_an_error(
     _failing(monkeypatch, errno.EIO)
     with pytest.raises(typer.BadParameter, match="cannot resolve a path"):
         cli_mod._distinct_paths([Path(f"/dev/fd/{opened[1]}")], [other])
+
+
+@macos_only
+def test_a_failed_comparison_with_a_descriptor_number_out_of_range_is_an_error(
+    tmp_path, monkeypatch, opened
+):
+    # The system takes the number modulo 2**32, so the path exists, but fstat cannot take it.
+    other = _artifact(tmp_path / "other.json")
+    _failing(monkeypatch, errno.EBADF)
+    with pytest.raises(typer.BadParameter, match="cannot resolve a path"):
+        cli_mod._distinct_paths([Path(f"/dev/fd/{opened[1] + 2**32}")], [other])
 
 
 @macos_only

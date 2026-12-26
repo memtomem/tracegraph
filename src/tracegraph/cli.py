@@ -1026,8 +1026,8 @@ def _beside_out(path: Path, out: Path) -> bool:
     alias (``/dev/fd/N``) or a bind mount, it cannot be ``out`` under another name.
     """
     try:
-        real = path.resolve()
-        if real == out or os.stat(path).st_nlink < 2:
+        real, fd = _resolved(path), _descriptor(path)
+        if real == out or (os.stat(path) if fd is None else _fd_stat(fd)).st_nlink < 2:
             return True
         here, there = os.stat(real.parent), os.stat(out.parent)
     except (OSError, RuntimeError, ValueError):
@@ -2511,6 +2511,14 @@ def _descriptor(path: Path) -> int | None:
     return None
 
 
+def _fd_stat(fd: int) -> os.stat_result:
+    """``os.fstat``, with a number too large for a descriptor reported as a closed one."""
+    try:
+        return os.fstat(fd)
+    except OverflowError as exc:
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF)) from exc
+
+
 def _resolved(path: Path) -> Path:
     """``path.resolve()``, also when a descriptor's node is misreported."""
     try:
@@ -2537,7 +2545,7 @@ def _same_path(a: Path, b: Path) -> bool:
         if exc.errno not in _MISREAD or fds == (None, None):
             raise
         left, right = (
-            path.stat() if fd is None else os.fstat(fd) for path, fd in zip((a, b), fds, strict=True)
+            path.stat() if fd is None else _fd_stat(fd) for path, fd in zip((a, b), fds, strict=True)
         )
         return os.path.samestat(left, right)
 
@@ -2560,8 +2568,8 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
             real = os.path.realpath(path)
             alias = _FD_ALIAS.fullmatch(real)
             fd = int(alias.group(1)) if alias else None
-        st = os.stat(real) if fd is None else os.fstat(fd)
-    except (OSError, ValueError, OverflowError):  # a missing path, a NUL byte, a huge fd number
+        st = os.stat(real) if fd is None else _fd_stat(fd)
+    except (OSError, ValueError):  # a missing path, a NUL byte, a closed descriptor
         return None
     return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
@@ -2572,10 +2580,9 @@ def _distinct_paths(inputs: list[Path], outputs: list[Path], *, stdin: bool = Fa
     Paths are compared resolved and with ``samefile`` first, so their errors keep their
     precedence (:func:`_same_path` names the exception), and then by the identity of the file
     each one reaches (:func:`_file_identity`), which a descriptor alias such as ``/dev/stdin``
-    needs. With
-    ``stdin``, one input was read from ``-``: it has no path, so when stdin is redirected from a
-    regular file that file joins the inputs by device and inode. Either way a hardlink or a
-    symlink to an input is caught too.
+    needs. With ``stdin``, one input was read from ``-``: it has no path, so when stdin is
+    redirected from a regular file that file joins the inputs by device and inode. Either way a
+    hardlink or a symlink to an input is caught too.
     """
     if not outputs:
         return
