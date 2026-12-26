@@ -183,6 +183,45 @@ def test_unbounded_two_step_does_not_rescan_a_high_fan_out_cause_per_endpoint():
         assert after <= 3 * before + 0.05, timings
 
 
+def _failed_tools_beside_an_unnamed_one(n: int) -> tuple[list[tuple], list[tuple[int, int]]]:
+    steps = [("CHAIN", "root", "ok"), ("TOOL", None, "ok")]
+    steps += [("TOOL", f"n{i}", "error") for i in range(n - 2)]
+    return steps, [(1, 0), (2, 0), *((i, i - 1) for i in range(3, n))]
+
+
+def _unnamed_failed_tools_off_a_chain(n: int) -> tuple[list[tuple], list[tuple[int, int]]]:
+    steps = [("CHAIN", f"c{i}", "ok") if i % 2 == 0 else ("TOOL", None, "error") for i in range(n)]
+    return steps, [(i, i - 1 if i % 2 else i - 2) for i in range(1, n)]
+
+
+@pytest.mark.parametrize("shape", [_failed_tools_beside_an_unnamed_one, _unnamed_failed_tools_off_a_chain])
+def test_the_hidden_match_rule_scales_linearly_when_no_pair_exists(shape):
+    # Every endpoint could pair with a step of unknown name, and none is downstream of one.
+    # Listing the pairs took over 10 s at 4000 steps, where the query itself took no time.
+    from tracegraph.analysis.check import _match_may_be_invisible
+    from tracegraph.analysis.patterns import PRESETS
+
+    timings = []
+    for n in (2000, 4000, 8000):
+        specs, edges = shape(n)
+        nt = normalize(RawTrace(
+            trace=Trace(trace_id="t", source_kind="x"),
+            steps=[
+                Step(step_id=f"s{i}", trace_id="t", seq=i, name=name, kind=StepKind(kind), status=StepStatus(status))
+                for i, (kind, name, status) in enumerate(specs)
+            ],
+            causal_edges=[Edge(type=EdgeType.CAUSED_BY, src=f"s{a}", dst=f"s{b}") for a, b in edges],
+        ))
+        samples = []
+        for _ in range(3):
+            start = time.perf_counter()
+            assert not _match_may_be_invisible(nt, PRESETS["tool-repeat-failure-heuristic"])
+            samples.append(time.perf_counter() - start)
+        timings.append(median(samples))
+    for before, after in zip(timings, timings[1:], strict=False):
+        assert after <= 3 * before + 0.05, timings
+
+
 def test_otlp_loop_parent_resolution_scales_subquadratically():
     # A two-node loop ("agent" <-> "tool") where every span declares graph.node.id and
     # graph.node.parent_id. Before, _resolve_parent filtered and scanned all n/2 candidate

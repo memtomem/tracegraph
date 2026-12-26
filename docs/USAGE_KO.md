@@ -157,6 +157,10 @@ uv run tracegraph diff A.json B.json
 결과가 다르면 `NOT IDENTICAL`과 함께 어디서 갈라졌는지 보여 줍니다. 이 명령은
 구조가 다를 때 exit code `1`로 종료하므로 CI에서 회귀 감지용으로 쓰기 좋습니다.
 
+판정은 기록된 step만 다룹니다. step이 빠졌을 수 있는 실행이 있으면 어느 쪽인지와 그 이유(capture gap)를 stderr로
+알리며, exit code는 바뀌지 않습니다. 기록된 step 사이의 원인 edge에 관한 gap(예: `otlp.graph_parent_fallback`)은
+알리지 않습니다. 이런 것까지 고려해 판정하려면 `check`를 쓰세요.
+
 label은 무시하고 topology만 비교하려면 `--structure`를 붙입니다.
 
 ```bash
@@ -457,7 +461,7 @@ env -u TRACEPARENT -u TRACESTATE \
 ```
 
 **3. 읽습니다.** `query`가 실패한 도구와 trace id를 알려 줍니다. `no matches`와 exit 1은 실패한 도구 호출을
-찾지 못했다는 뜻입니다. 그 id로 `analyze`를 실행하면 보고서 마지막 줄에 복사해 쓸 `explain` 명령이 나옵니다.
+찾지 못했다는 뜻입니다. 뒤에 경고가 나오면, 실패가 기록에서 빠졌을 수 있는 trace의 수입니다. 그 id로 `analyze`를 실행하면 보고서 마지막 줄에 복사해 쓸 `explain` 명령이 나옵니다.
 
 ```bash
 tracegraph ingest-otlp --file "$TRACES/claude-code.otlp.jsonl" --out-dir "$TRACES/runs"
@@ -566,7 +570,7 @@ preset은 이 step들도 다른 step처럼 kind와 이름으로 맞춥니다.
     옆에 따로 섭니다.
   - trace에 `otlp.missing_span_parent` gap이 그런 span 수만큼 기록되고,
     `inspect`·`explain`·`query --explain`·`analyze`와 incident memo가 step이 빠졌다고 알립니다. 어느 step이 parent를 잃었는지는 기록되지 않으며, duration은
-    하한입니다.
+    하한입니다. `diff`와, 매치가 없을 때의 `query`는 step이 빠졌을 수 있다고 알립니다.
   - `check`는 빠진 step이 바꿀 수 있는 모든 rule에 `INSUFFICIENT_EVIDENCE`를 냅니다.
   - `analyze --baseline`은 어느 한쪽에 이 gap이 있으면 비교를 거부하고(exit 2) `check`를 안내합니다.
   - `graph.node.parent_id`를 선언한 span이 하나라도 있는 trace는 그래도 거부됩니다. span이 빠진 상태에서는
@@ -841,6 +845,12 @@ OTLP export에서 다시 `ingest`하세요.
 
 에러가 아니라 "매치가 없다"는 의미입니다. CI에서 "특정 실패 패턴이 없어야 한다"는
 조건을 확인할 때 이 동작을 활용할 수 있습니다.
+
+다만 `no matches`는 기록된 것 안에 없다는 뜻입니다. 매치가 하나도 없을 때, 보이지 않는 매치가 있을 수 있는
+trace가 있으면 그 수를 stderr로 알립니다. step이나 실패가 빠졌을 수 있거나, 패턴이 읽는 값을 알 수 없는
+경우입니다(예: `--redact-errors`로 읽은 trace에 `timeout`). exit code는 그대로 1입니다. 매치가 하나라도 있으면
+나머지 trace에 대해서는 알리지 않습니다. 기록된 step 사이의 원인 edge에 관한 gap(예:
+`otlp.graph_parent_fallback`)은 매치가 없을 때도 알리지 않습니다. 이런 점까지 판정에 넣으려면 `check`를 쓰세요.
 
 ### `--backend ladybug`가 동작하지 않습니다
 

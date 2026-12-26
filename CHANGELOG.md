@@ -44,6 +44,12 @@ explicitly.
 
 ### Changed
 
+- **`query` and `diff` say when their answer may miss something.** After `no matches`, `query`
+  prints on stderr how many of the traces searched may hold a match that is not visible, because a
+  step or a failure may be missing or a value the pattern reads is unknown. On 885 real Claude Code
+  traces ingested with `--redact-errors`, `query timeout` printed only `no matches`; it now adds
+  that 106 of them could not be judged. `diff` names on stderr a run that may be missing a step,
+  with the capture gap, whatever the verdict. Standard output and exit codes are unchanged. (#230)
 - **The documentation no longer says that a refused Claude Code trace is a prompt still
   running.** In a sample of 1,521 traces from one machine, 50 of the 57 refused for a missing
   parent were turns that had ended, missing one tool span; running the command again later

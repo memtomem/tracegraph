@@ -1,5 +1,6 @@
 """Cross-trace pattern matching over the raw causal graph."""
 
+import random
 from collections import deque
 
 import pytest
@@ -12,6 +13,7 @@ from tracegraph.analysis import (
     find_matches,
     search,
 )
+from tracegraph.analysis.patterns import build_index, has_match
 from tracegraph.model import (
     Edge,
     EdgeType,
@@ -803,3 +805,28 @@ def test_first_matches_retains_only_the_kept_paths(nt, preset, first, total):
         tracemalloc.stop()
     assert kept == [first] and count == total
     assert peak < 20 * 2**20, f"peak {peak / 2**20:.0f} MiB while keeping one match"
+
+
+def test_has_match_agrees_with_the_paths_the_matcher_lists():
+    rng = random.Random(230)
+    kinds, statuses = list(StepKind)[:3], [StepStatus.OK, StepStatus.ERROR]
+    seen = set()
+    for _ in range(300):
+        n = rng.randint(2, 9)
+        nt = normalize(RawTrace(
+            trace=Trace(trace_id="t", source_kind="x"),
+            steps=[Step(step_id=f"s{i}", trace_id="t", seq=i, name=rng.choice("ab"), kind=rng.choice(kinds),
+                        status=rng.choice(statuses)) for i in range(n)],
+            causal_edges=[Edge(type=EdgeType.CAUSED_BY, src=f"s{j}", dst=f"s{i}")
+                          for j in range(n) for i in range(j) if rng.random() < 0.25],
+        ))
+        for gap in (None, (1, 2), (1, None), (2, None), (3, None)):
+            for back_reference in (None, 0):
+                pattern = PathPattern((
+                    StepPredicate(kind=kinds[0]),
+                    StepPredicate(status=StepStatus.ERROR, gap=gap, same_name_as=back_reference),
+                ))
+                found = has_match(nt, pattern, index=build_index(nt))
+                assert found == bool(find_matches(nt, pattern))
+                seen.add(found)
+    assert seen == {True, False}
