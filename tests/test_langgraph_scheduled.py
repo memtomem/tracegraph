@@ -47,7 +47,7 @@ from tracegraph.analysis import check
 from tracegraph.cli import app as cli_app
 from tracegraph.graph_ref import fingerprint, load_graph
 from tracegraph.model import EdgeOrigin, EdgeType, Step, StepKind, StepSource, StepStatus
-from tracegraph.normalize import normalize
+from tracegraph.normalize import normalize, validate_normalized
 
 CONFIG = {"configurable": {"thread_id": "t"}}
 NULL_TASK = "00000000-0000-0000-0000-000000000000"
@@ -874,6 +874,32 @@ def test_a_checkpoint_that_is_gone_when_the_graph_is_asked_has_no_count(saver, r
     assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
 
 
+def _without_pending_writes(saver):
+    """The saver, leaving out the optional ``pending_writes`` when it lists a history."""
+    read = saver.list
+    saver.list = lambda *args, **kwargs: (
+        item._replace(pending_writes=None) for item in read(*args, **kwargs)
+    )
+    return saver
+
+
+def test_an_empty_task_list_without_pending_writes_has_no_count(saver):
+    # b waits at its interrupt, and only the writes left out here would show that.
+    app = _nodes(a=_append("a"), b=_ask).compile(checkpointer=saver)
+    app.invoke({"log": []}, CONFIG)
+    app.invoke(Command(resume="yes"), CONFIG)
+    app.invoke(Command(goto="b"), CONFIG)
+    raw = _ingest(_without_pending_writes(saver), app)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
+def test_a_listed_task_is_counted_without_pending_writes(saver):
+    raw = _ingest(_without_pending_writes(saver), _held(saver))
+    assert raw.trace.schedule_graph.pending_tasks == 1
+    assert _verdict(raw) == "FAIL"
+
+
 @pytest.mark.parametrize("held", [True, False], ids=["breakpoint", "interrupt"])
 def test_a_graph_whose_whole_state_is_untracked_has_no_count(saver, held):
     # The checkpoint lacks the input the waiting node needs, so LangGraph lists no task for it.
@@ -1121,6 +1147,20 @@ def test_a_number_of_tasks_that_is_not_a_count_is_refused(value):
     payload["trace"]["trace"]["schedule_graph"]["pending_tasks"] = value
     with pytest.raises(ValueError):
         artifact.from_obj(payload)
+
+
+@pytest.mark.parametrize("header", [
+    {"pending_tasks": False}, {"pending_tasks": 1.5}, {"pending_tasks": "0"}, {"fingerprint": "x"}, None,
+], ids=["boolean", "float", "string", "fingerprint", "not a header"])
+def test_a_header_changed_after_construction_is_checked(header):
+    nt = _counted_artifact()
+    if header is None:
+        nt.trace.schedule_graph = {"fingerprint": "sha256:" + "a" * 64, "pending_tasks": 0}
+    else:
+        for name, value in header.items():
+            setattr(nt.trace.schedule_graph, name, value)
+    with pytest.raises(ValueError):
+        validate_normalized(nt)
 
 
 def test_a_number_below_the_scheduled_steps_is_refused():

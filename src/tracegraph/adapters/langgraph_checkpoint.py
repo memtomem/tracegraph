@@ -289,6 +289,7 @@ class LangGraphCheckpointAdapter:
         original_seq: dict[str, int] = {}
         steps: dict[str, Step] = {}
         writes_by_step: dict[str, dict[str, list[tuple[str, Any]]]] = {}
+        writes_not_given: set[str] = set()  # the saver left ``pending_writes`` out
         launch_keys: dict[str, list[_CheckpointKey]] = {}
         malformed_writes = 0
         for t in tuples:
@@ -309,6 +310,8 @@ class LangGraphCheckpointAdapter:
             original_seq[step_id] = md.get("step", 0)
             parent_keys[step_id] = self._declared_parent_keys(parent_cfg, md, ns)
             launch_keys[step_id] = self._launch_parent_keys(md, ns)
+            if getattr(t, "pending_writes", None) is None:
+                writes_not_given.add(step_id)
             writes_by_step[step_id], malformed = self._writes_by_task(
                 getattr(t, "pending_writes", None)
             )
@@ -459,7 +462,7 @@ class LangGraphCheckpointAdapter:
             from tracegraph.graph_ref import fingerprint
 
             scheduled, pending_tasks = self._derive_scheduled_steps(
-                trace_id, steps, checkpoints, key_by_step_id, writes_by_step, edges
+                trace_id, steps, checkpoints, key_by_step_id, writes_by_step, writes_not_given, edges
             )
             disclosures.extend(scheduled)
             schedule_graph = ScheduleGraph(
@@ -730,6 +733,7 @@ class LangGraphCheckpointAdapter:
         checkpoints: dict[str, dict],
         key_by_step_id: dict[str, _CheckpointKey],
         writes_by_step: dict[str, dict[str, list[tuple[str, Any]]]],
+        writes_not_given: set[str],
         edges: list[Edge],
     ) -> tuple[Disclosures, int | None]:
         """Add one UNSET step per task the supplied graph schedules at the head with no write.
@@ -737,7 +741,7 @@ class LangGraphCheckpointAdapter:
         Also returns how many tasks LangGraph lists there, with a write or without, or ``None``
         when there is no head to ask about, LangGraph did not find it, or the list cannot be relied
         on: for this graph, or because it is empty while the head still holds a task's result that
-        was never applied.
+        was never applied, or while the saver did not say what the head holds.
 
         The graph is bound to this adapter's saver with its own config and store cleared, and
         asked for exactly the head checkpoint: a graph carrying ``with_config`` for an older
@@ -834,6 +838,9 @@ class LangGraphCheckpointAdapter:
         # LangGraph answers for a checkpoint it cannot find (deleted since the history was read)
         # with an empty snapshot that repeats the requested id; only the missing time shows it.
         if snapshot.created_at is None:
+            pending = None
+        # An empty list is checked against the head's writes, here and above, so it needs them.
+        if pending == 0 and head_id in writes_not_given:
             pending = None
         # A step that failed while its results were being applied can leave them on the head and
         # still list nothing (parallel writes to one key, under ``durability="exit"``). A run that

@@ -275,7 +275,7 @@ class ScheduleGraph(BaseModel):
     before the field existed, the history has no root checkpoint, LangGraph no longer found that
     checkpoint when asked, the graph is of a kind whose list does not say what LangGraph would run,
     or the list is empty although that checkpoint holds a
-    task's result that was never applied.
+    task's result that was never applied, or the saver did not say what it holds.
     """
 
     fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
@@ -418,6 +418,10 @@ def check_provenance(trace: Trace, steps: list[Step]) -> None:
     # Each scheduled step is one of the tasks counted, so a smaller number contradicts the steps
     # and must not be read as a finished run.
     graph = trace.schedule_graph
+    if graph is not None:
+        if not isinstance(graph, ScheduleGraph):
+            raise ValueError("trace schedule_graph must be a schedule graph record")
+        ScheduleGraph.model_validate(graph.model_dump(warnings=False))
     if graph is not None and graph.pending_tasks is not None:
         scheduled = sum(step.source is StepSource.SCHEDULED for step in steps)
         if graph.pending_tasks < scheduled:
