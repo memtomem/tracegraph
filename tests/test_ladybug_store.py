@@ -944,7 +944,7 @@ def test_a_lone_surrogate_in_a_json_column_round_trips() -> None:
 
 def test_text_outside_ascii_is_stored_and_matched() -> None:
     nt = _linear("U", ("검색::도구🔧", StepKind.TOOL, ERR))
-    pattern = PathPattern(steps=[StepPredicate(name="검색::도구🔧")])
+    pattern = PathPattern(steps=(StepPredicate(name="검색::도구🔧"),))
     with LadybugStore.from_trace(nt) as store:
         assert store.find_matches(pattern) == [["U0"]]
         assert store.trace() == nt
