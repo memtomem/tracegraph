@@ -219,7 +219,7 @@ checkpoint에서 LangGraph가 나열하는 task 수를 기록하고, 규칙은 �
 
 LangGraph의 목록이 실제로 실행할 task와 다른 것이 확인된 그래프에는 수를 기록하지 않습니다. `StateGraph` 없이 만든
 `Pregel`(functional API 포함), 이름 있는 키가 아니라 값 하나를 입력으로 받는 노드가 있는 그래프(`StateGraph(int)`),
-아무도 쓰기 전부터 켜져 있는 trigger가 있는 그래프(예: 빈 노드 목록을 기다리는 join, `add_edge([], "b")`)입니다. root checkpoint가 없는 thread에도 기록하지 않습니다. 나열된 task가 없는데
+아무도 쓰기 전부터 켜져 있는 trigger가 있는 그래프(예: 빈 노드 목록을 기다리는 join, `add_edge([], "b")`)입니다. root checkpoint가 없거나 ingest 도중 가장 새 checkpoint가 지워진 thread에도 기록하지 않습니다. 나열된 task가 없는데
 가장 새 root checkpoint에 적용되지 않은 task 결과가 남아 있을 때도 같습니다. 병렬 쓰기 충돌로 실패한 실행 일부가 이렇게
 남습니다.
 

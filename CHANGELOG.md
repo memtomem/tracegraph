@@ -23,7 +23,8 @@ explicitly.
 - **`ingest --graph` writes artifact version 10**, which adds `schedule_graph.pending_tasks`: how many
   tasks LangGraph lists at the newest root checkpoint. **Releases up to 0.12.0 refuse such an artifact**,
   and its `artifact_digest` differs from the one they gave for the same run: ingest both sides again
-  before comparing digests. No number is recorded for a thread without a root checkpoint, a
+  before comparing digests. No number is recorded for a thread without a root checkpoint or
+  that loses its newest one during ingest, a
   `Pregel` built without `StateGraph`, a graph with a node whose input is one value instead of
   named keys, or a graph with a trigger that is set before anything wrote to it (a join over no
   nodes), nor when nothing is listed although a task's result was never applied; those artifacts, artifacts ingested without `--graph` and

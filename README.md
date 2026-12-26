@@ -184,7 +184,7 @@ No number is recorded where LangGraph's list was seen to differ from what it wou
 built without `StateGraph` (the functional API included), a graph with a node whose input is
 one value instead of named keys (`StateGraph(int)`), and a graph with a trigger that is set before
 anything wrote to it, such as a join over no nodes (`add_edge([], "b")`). Nor is one recorded for a
-thread without a root checkpoint, or when nothing is listed although the newest root checkpoint
+thread without a root checkpoint or whose newest one is deleted during ingest, or when nothing is listed although the newest root checkpoint
 holds a task's result that was never applied, as some runs that failed on conflicting parallel
 writes leave it.
 

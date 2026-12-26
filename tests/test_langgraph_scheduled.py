@@ -856,6 +856,24 @@ def test_a_thread_without_a_root_checkpoint_has_no_count(saver):
     assert json.loads(artifact.dumps(normalize(raw)))["schema_version"] == 7
 
 
+@pytest.mark.parametrize("run", [_held, _completed_linear], ids=["held", "finished"])
+def test_a_checkpoint_that_is_gone_when_the_graph_is_asked_has_no_count(saver, run):
+    # LangGraph answers for a checkpoint it cannot find with an empty snapshot that repeats the
+    # requested id, which reads like a run with nothing left.
+    app = run(saver)
+    read = saver.list
+
+    def list_then_lose(*args, **kwargs):
+        found = list(read(*args, **kwargs))
+        saver.delete_thread("t")
+        return iter(found)
+
+    saver.list = list_then_lose
+    raw = _ingest(saver, app)
+    assert raw.steps and raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+
+
 @pytest.mark.parametrize("held", [True, False], ids=["breakpoint", "interrupt"])
 def test_a_graph_whose_whole_state_is_untracked_has_no_count(saver, held):
     # The checkpoint lacks the input the waiting node needs, so LangGraph lists no task for it.
@@ -1103,6 +1121,21 @@ def test_a_number_of_tasks_that_is_not_a_count_is_refused(value):
     payload["trace"]["trace"]["schedule_graph"]["pending_tasks"] = value
     with pytest.raises(ValueError):
         artifact.from_obj(payload)
+
+
+def test_a_number_below_the_scheduled_steps_is_refused():
+    # Each scheduled step is one of the tasks LangGraph listed, so the number cannot be smaller.
+    nt = _counted_artifact(left=1)
+    payload = json.loads(artifact.dumps(nt))
+    header = payload["trace"]["trace"]["schedule_graph"]
+    header["pending_tasks"] = 0
+    with pytest.raises(ValueError, match="0 pending task.* but 1 scheduled step"):
+        artifact.from_obj(payload)
+    header["pending_tasks"] = 2  # the other task recorded something, so it has no scheduled step
+    assert artifact.from_obj(payload).trace.schedule_graph.pending_tasks == 2
+    nt.trace.schedule_graph.pending_tasks = 0  # changed after construction
+    with pytest.raises(ValueError, match="0 pending task.* but 1 scheduled step"):
+        artifact.checked_dumps(nt)
 
 
 def test_a_malformed_fingerprint_is_rejected():

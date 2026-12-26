@@ -272,8 +272,9 @@ class ScheduleGraph(BaseModel):
     root checkpoint for that graph, whatever they recorded there. 0 means it lists nothing left to
     run, not that the last call returned normally; a capture gap can say that the list may lack a
     task. ``None`` means unknown: the artifact was written
-    before the field existed, the history has no root checkpoint, the graph is of a kind whose list
-    does not say what LangGraph would run, or the list is empty although that checkpoint holds a
+    before the field existed, the history has no root checkpoint, LangGraph no longer found that
+    checkpoint when asked, the graph is of a kind whose list does not say what LangGraph would run,
+    or the list is empty although that checkpoint holds a
     task's result that was never applied.
     """
 
@@ -414,6 +415,16 @@ def check_provenance(trace: Trace, steps: list[Step]) -> None:
         if not isinstance(capture, Capture):
             raise ValueError("trace capture must be a capture record")
         Capture.model_validate(capture.model_dump())
+    # Each scheduled step is one of the tasks counted, so a smaller number contradicts the steps
+    # and must not be read as a finished run.
+    graph = trace.schedule_graph
+    if graph is not None and graph.pending_tasks is not None:
+        scheduled = sum(step.source is StepSource.SCHEDULED for step in steps)
+        if graph.pending_tasks < scheduled:
+            raise ValueError(
+                f"schedule_graph records {graph.pending_tasks} pending task(s) "
+                f"but {scheduled} scheduled step(s) are present"
+            )
     # Every step, not only the flagged ones: None or {} would otherwise pass as "no flags".
     flagged = False
     for step in steps:

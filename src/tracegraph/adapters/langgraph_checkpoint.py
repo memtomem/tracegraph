@@ -735,8 +735,9 @@ class LangGraphCheckpointAdapter:
         """Add one UNSET step per task the supplied graph schedules at the head with no write.
 
         Also returns how many tasks LangGraph lists there, with a write or without, or ``None``
-        when there is no head to ask about or the list cannot be relied on: for this graph, or
-        because it is empty while the head still holds a task's result that was never applied.
+        when there is no head to ask about, LangGraph did not find it, or the list cannot be relied
+        on: for this graph, or because it is empty while the head still holds a task's result that
+        was never applied.
 
         The graph is bound to this adapter's saver with its own config and store cleared, and
         asked for exactly the head checkpoint: a graph carrying ``with_config`` for an older
@@ -830,6 +831,10 @@ class LangGraphCheckpointAdapter:
                 count,
             )
         pending = len(snapshot.tasks) if self._lists_what_would_run(graph) else None
+        # LangGraph answers for a checkpoint it cannot find (deleted since the history was read)
+        # with an empty snapshot that repeats the requested id; only the missing time shows it.
+        if snapshot.created_at is None:
+            pending = None
         # A step that failed while its results were being applied can leave them on the head and
         # still list nothing (parallel writes to one key, under ``durability="exit"``). A run that
         # finished normally leaves none there; an old interrupt or error is not a result. A revised
