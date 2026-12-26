@@ -1097,7 +1097,7 @@ def test_the_number_outranks_the_subgraph_return_origin():
     assert artifact.dumps(artifact.loads(older)) == older
 
 
-@pytest.mark.parametrize("value", [-1, True, False, "0", 1.5])
+@pytest.mark.parametrize("value", [-1, True, False, "0", 1.0, 1.5])
 def test_a_number_of_tasks_that_is_not_a_count_is_refused(value):
     payload = json.loads(_counted_artifact_text())
     payload["trace"]["trace"]["schedule_graph"]["pending_tasks"] = value

@@ -831,8 +831,10 @@ class LangGraphCheckpointAdapter:
             )
         pending = len(snapshot.tasks) if self._lists_what_would_run(graph) else None
         # A step that failed while its results were being applied can leave them on the head and
-        # still list nothing (parallel writes to one key, under ``durability="exit"``). A finished
-        # run leaves none there; an old interrupt or error is not a result.
+        # still list nothing (parallel writes to one key, under ``durability="exit"``). A run that
+        # finished normally leaves none there; an old interrupt or error is not a result. A revised
+        # graph can finish past a step that one node completed and another did not, writing no
+        # checkpoint: the result stays, and that run is left undecided too.
         if pending == 0 and any(
             channel not in _UNDECIDED_WITH_INTERRUPT
             for task_id, writes in head_writes.items()

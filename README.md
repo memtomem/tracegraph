@@ -151,7 +151,8 @@ insufficient even when the observed trees match. Unknowns a rule cannot count le
 An unknown field blocks a preset of several steps only when recorded causal edges join steps that
 could match it as a whole: an unknown step does not block a preset that needs a failure the run does not have.
 Pairs from different sources or ingested before capture provenance (artifact version 7) are
-insufficient for every rule but `run-complete`; pairs read with different causal settings, or with causal edges
+insufficient for every rule that compares the pair (`run-complete` ignores the baseline, but needs a
+LangGraph current run with provenance); pairs read with different causal settings, or with causal edges
 chosen heuristically at ingest, are insufficient for the rules that read causal structure
 (multi-step presets and topology). A step without a name is
 treated as unknown wherever a rule compares names, and LangGraph checkpoint names are inferred,

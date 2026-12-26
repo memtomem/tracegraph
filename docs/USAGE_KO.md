@@ -197,7 +197,7 @@ PASS를, baseline 쪽에 있으면 FAIL을 낼 수 없어 INSUFFICIENT_EVIDENCE�
 미지는 판정을 막지 않습니다. 예를 들어 `unset` CHAIN은 `pattern-not-increased:tool-failure`를
 막지 않고, 보관하지 않은 오류 메시지는 `timeout`만 막습니다. 모르는 값은 기록된 인과 edge로 이어진
 step들이 전체로 match가 될 수 있을 때만 여러 step preset을 막습니다. 실패가 필요한 preset은 실패가 없는 실행의 모르는 step 때문에 막히지 않습니다. source가 다르거나 수집 provenance가
-없는(artifact v7 이전) 쌍은 `run-complete`를 뺀 모든 규칙에서, 인과 설정이 다르거나 ingest 때 인과 edge를 추정으로
+없는(artifact v7 이전) 쌍은 둘을 비교하는 모든 규칙에서(`run-complete`는 baseline을 보지 않지만, 현재 실행은 provenance가 있는 LangGraph 실행이어야 합니다), 인과 설정이 다르거나 ingest 때 인과 edge를 추정으로
 고른 쌍은 인과 구조를 읽는 규칙(여러 step preset, topology)에서 판정 불가입니다. 이름이 없는 step은
 이름을 비교하는 곳에서 모두 미지로 다루고, LangGraph checkpoint 이름은 추론값이므로 LangGraph
 실행에서는 label 포함 topology 규칙이 판정 불가이고 `:shape`은 판정합니다. 입력은 파일·stdin 하나씩이며 디렉터리는 받지 않습니다. 입력이 그 실행의 완전한
