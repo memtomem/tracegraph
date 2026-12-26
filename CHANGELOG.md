@@ -102,6 +102,12 @@ explicitly.
   outside the signed 64-bit range is now "unavailable" with a warning, as is any delta that
   needs it. That includes a single count past the range, which was printed in full before.
   What `ingest-otlp` writes is unchanged. (#216)
+- **`--backend ladybug` refuses a lone surrogate instead of ending in a traceback.** LadybugDB
+  cannot store one (JSON `"\ud800"`), and `query`, `explain` and `export-review-candidates`
+  ended with exit 1, which `query` also returns for no match. They now exit 2 and name the step
+  or trace and the field, also when one artifact of a directory holds it.
+  `LadybugStore.from_trace` raises `ValueError`. The memory backend reads such an artifact as
+  before. (#215)
 
 ## 0.11.0 - 2026-12-25
 

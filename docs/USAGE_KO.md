@@ -619,6 +619,10 @@ Python matcher로 실행하고, stderr에 `LadybugDB does not run patterns with 
 predicates` 안내를 출력합니다. 결과는 같습니다. gap이 있으면 LadybugDB가 그 범위 안의 인과
 경로를 모두 열거하는데, step마다 원인이 여럿이면 경로 수가 지수적으로 늘기 때문입니다.
 
+LadybugDB는 짝이 없는 서로게이트 문자(JSON `"\ud800"`)를 저장할 수 없습니다. 텍스트 필드에 이 문자가
+있는 artifact는 거부하며(exit 2), 디렉터리 안에 하나만 있어도 건너뛰지 않고 명령 전체가
+실패합니다. 기본 백엔드는 이런 artifact도 읽습니다.
+
 ## 리뷰 후보·인시던트 메모 내보내기
 
 두 명령 모두 artifact를 읽기만 하고, 원본 대신 정해진 필드만 담은 파일을 새로 씁니다.

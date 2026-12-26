@@ -900,6 +900,89 @@ def test_cli_ladybug_backend_rejects_out_of_range_seq_cleanly(tmp_path) -> None:
     assert "INT64" in res.output
 
 
+def _surrogate_in(field: str) -> NormalizedTrace:
+    """One failed tool call, with a lone surrogate (JSON ``"\\ud800"``) in ``field``."""
+    ids = {"trace_id": "S", "step_id": "s0", field: "bad\ud800"}
+    header = {k: v for k, v in ids.items() if k in ("run_id", "thread_id", "source_kind")}
+    step = {k: v for k, v in ids.items() if k in ("name", "error_msg", "ts")}
+    return normalize(
+        RawTrace(
+            trace=Trace(**{"source_kind": "x", "run_id": "r", **header}, trace_id=ids["trace_id"]),
+            steps=[
+                Step(
+                    **{"name": "server::tool", **step},
+                    step_id=ids["step_id"],
+                    trace_id=ids["trace_id"],
+                    seq=0,
+                    kind=StepKind.TOOL,
+                    status=ERR,
+                )
+            ],
+            causal_edges=[],
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["name", "error_msg", "ts", "step_id", "trace_id", "run_id", "thread_id", "source_kind"],
+)
+def test_a_lone_surrogate_is_a_clean_value_error(field) -> None:
+    nt = _surrogate_in(field)
+    assert InMemoryStore.from_trace(nt).trace() == nt
+    with pytest.raises(ValueError, match=f" {field} holds a lone surrogate") as refused:
+        LadybugStore.from_trace(nt)
+    str(refused.value).encode("utf-8")  # the message itself can be printed
+
+
+def test_a_lone_surrogate_in_a_json_column_round_trips() -> None:
+    nt = _linear("J", ("only", StepKind.TOOL, ERR))
+    nt.steps[0].evidence = StepEvidence(cost_currency="US\ud800")
+    with LadybugStore.from_trace(nt) as store:
+        assert store.trace() == nt
+
+
+def test_text_outside_ascii_is_stored_and_matched() -> None:
+    nt = _linear("U", ("검색::도구🔧", StepKind.TOOL, ERR))
+    pattern = PathPattern(steps=(StepPredicate(name="검색::도구🔧"),))
+    with LadybugStore.from_trace(nt) as store:
+        assert store.find_matches(pattern) == [["U0"]]
+        assert store.trace() == nt
+
+
+@pytest.mark.parametrize(
+    "command", ["query", "query dir", "query dir --strict", "explain", "export", "export dir"]
+)
+def test_cli_ladybug_backend_rejects_a_lone_surrogate_cleanly(tmp_path, command) -> None:
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    bad = traces / "bad.json"
+    artifact.save_atomic(_surrogate_in("thread_id"), bad)
+    good = _linear("G", ("server::good", StepKind.TOOL, ERR))
+    good.trace.run_id = "g"  # review candidates need one
+    artifact.save_atomic(good, traces / "good.json")
+    out = tmp_path / "candidates.json"
+    args = {
+        "query": ["query", "tool-failure", str(bad)],
+        "query dir": ["query", "tool-failure", str(traces)],
+        "query dir --strict": ["query", "tool-failure", str(traces), "--strict"],
+        "explain": ["explain", str(bad), "s0"],
+        "export": ["export-review-candidates", "tool-failure", str(bad), "--out", str(out)],
+        "export dir": ["export-review-candidates", "tool-failure", str(traces), "--out", str(out)],
+    }[command]
+
+    res = runner.invoke(app, [*args, "--backend", "ladybug"])
+    assert res.exit_code == 2, res.output
+    assert isinstance(res.exception, SystemExit)
+    message = " ".join(res.output.replace("│", " ").split())
+    assert "thread_id holds a lone surrogate" in message
+    assert "the memory backend can read it" in message
+    assert not out.exists()
+
+    res = runner.invoke(app, [*args, "--backend", "memory"])
+    assert res.exit_code == 0, res.output
+
+
 def _dense_dag(seed: int, n: int = 9) -> NormalizedTrace:
     import random
 

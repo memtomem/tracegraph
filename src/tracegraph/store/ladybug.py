@@ -489,13 +489,32 @@ class LadybugStore:
 _INT64 = range(-(2**63), 2**63)
 
 
+def _storable(owner: str, params: dict[str, Any]) -> dict[str, Any]:
+    """``params``, unless a string in it is one LadybugDB cannot hold.
+
+    JSON can carry a lone surrogate, which has no UTF-8 encoding. Binding one raised pybind's
+    RuntimeError, which no load boundary translates. ``json.dumps`` escapes any in the
+    ``*_json`` columns.
+    """
+    for field, value in params.items():
+        if isinstance(value, str) and not value.isascii():
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError(
+                    f"{owner} {field} holds a lone surrogate, which this backend cannot store; "
+                    "the memory backend can read it"
+                ) from None
+    return params
+
+
 def _step_params(s: Step) -> dict[str, Any]:
     """Bind a Step to the names declared in ``_STEP_FIELDS`` (enums → ``.value`` strings)."""
     # The model's ``seq`` is an unbounded int; the column is INT64. Out of range, the binding
     # raised pybind's RuntimeError, which no load boundary translates.
     if s.seq not in _INT64:
         raise ValueError(f"step {s.step_id!r} seq {s.seq} exceeds the INT64 range of this backend")
-    return {
+    params = {
         "step_id": s.step_id,
         "trace_id": s.trace_id,
         "seq": s.seq,
@@ -513,10 +532,11 @@ def _step_params(s: Step) -> dict[str, Any]:
         "projection_lossy": s.projection_lossy,
         "unknown_fields_json": json.dumps(s.unknown_fields) if s.unknown_fields else None,
     }
+    return _storable(f"step {s.step_id!r}", params)
 
 
 def _trace_params(t: Trace) -> dict[str, Any]:
-    return {
+    params = {
         "trace_id": t.trace_id,
         "source_kind": t.source_kind,
         "run_id": t.run_id,
@@ -536,6 +556,7 @@ def _trace_params(t: Trace) -> dict[str, Any]:
             None if t.capture is None else json.dumps(t.capture.model_dump(mode="json"), sort_keys=True)
         ),
     }
+    return _storable(f"trace {t.trace_id!r}", params)
 
 
 def _step_from_row(row: list[Any]) -> Step:
