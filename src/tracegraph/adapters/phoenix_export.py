@@ -285,7 +285,9 @@ class PhoenixExportAdapter:
         return {
             "traceId": trace_id,
             "spanId": span_id,
-            "parentSpanId": _first(span, "parent_id", "parentId"),
+            # Both spellings go through, so the OTLP reader decides between them in one place.
+            "parentSpanId": span.get("parent_id"),
+            "parent_span_id": span.get("parentId"),
             "name": _safe_operation_name(span.get("name")),
             "startTimeUnixNano": _nanos(_first(span, "start_time", "startTime")),
             "endTimeUnixNano": _nanos(_first(span, "end_time", "endTime")),
