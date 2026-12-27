@@ -87,7 +87,9 @@ itself then lists the tasks the graph schedules at the newest root checkpoint, t
 ``get_state``, and each one that has no pending write there becomes an ``UNSET`` step with
 ``source=SCHEDULED``. ``get_state`` is used only to enumerate: whether a task finished, failed or
 paused is still read from the checkpoint's own writes, so the paths above are unchanged and the
-two kinds of step can never describe the same task.
+two kinds of step can never describe the same task. A listed task that a resume would not start,
+because nothing just wrote to a trigger of its node (``_channels_that_start_nodes``), is counted in a
+disclosure instead of becoming a step.
 
 The answer belongs to the supplied graph. A different graph can schedule different tasks from
 the same checkpoint, and no check over one checkpoint can prove which graph wrote it, so the
@@ -145,7 +147,9 @@ _TOOL_TOKENS = {"tool", "tools"}
 # is any string, not LangGraph's Literal, because an unknown source still reads as a loop.
 _CHECKPOINT_FIELDS = {
     name: TypeAdapter(get_type_hints(Checkpoint)[name])
-    for name in ("id", "ts", "v", "channel_values", "channel_versions", "versions_seen")
+    for name in (
+        "id", "ts", "v", "channel_values", "channel_versions", "versions_seen", "updated_channels"
+    )
 }
 _METADATA_FIELDS = {
     **{name: TypeAdapter(get_type_hints(CheckpointMetadata)[name]) for name in ("step", "parents")},
@@ -290,6 +294,7 @@ class LangGraphCheckpointAdapter:
         steps: dict[str, Step] = {}
         writes_by_step: dict[str, dict[str, list[tuple[str, Any]]]] = {}
         writes_not_given: set[str] = set()  # the saver left ``pending_writes`` out
+        writes_malformed: set[str] = set()  # a pending write could not be read
         launch_keys: dict[str, list[_CheckpointKey]] = {}
         malformed_writes = 0
         for t in tuples:
@@ -316,6 +321,8 @@ class LangGraphCheckpointAdapter:
                 getattr(t, "pending_writes", None)
             )
             malformed_writes += malformed
+            if malformed:
+                writes_malformed.add(step_id)
             steps[step_id] = Step(
                 step_id=step_id,
                 trace_id=trace_id,
@@ -462,7 +469,8 @@ class LangGraphCheckpointAdapter:
             from tracegraph.graph_ref import fingerprint
 
             scheduled, pending_tasks = self._derive_scheduled_steps(
-                trace_id, steps, checkpoints, key_by_step_id, writes_by_step, writes_not_given, edges
+                trace_id, steps, checkpoints, key_by_step_id, writes_by_step, writes_not_given,
+                writes_malformed, edges,
             )
             disclosures.extend(scheduled)
             schedule_graph = ScheduleGraph(
@@ -734,13 +742,14 @@ class LangGraphCheckpointAdapter:
         key_by_step_id: dict[str, _CheckpointKey],
         writes_by_step: dict[str, dict[str, list[tuple[str, Any]]]],
         writes_not_given: set[str],
+        writes_malformed: set[str],
         edges: list[Edge],
     ) -> tuple[Disclosures, int | None]:
         """Add one UNSET step per task the supplied graph schedules at the head with no write.
 
         Also returns how many tasks LangGraph lists there, with a write or without, or ``None``
         when there is no head to ask about, LangGraph did not find it, or the list cannot be relied
-        on: for this graph, or because it is empty while the head still holds a task's result that
+        on: for this graph, or because it names a task a resume would not start, or because it is empty while the head still holds a task's result that
         was never applied, or while the saver did not say what the head holds.
 
         The graph is bound to this adapter's saver with its own config and store cleared, and
@@ -775,9 +784,21 @@ class LangGraphCheckpointAdapter:
             )
 
         head_writes = writes_by_step.get(head_id) or {}
+        started_by = None
+        # A write that was withheld or could not be read may be an input that starts a node.
+        if head_id not in writes_not_given and head_id not in writes_malformed:
+            started_by = self._channels_that_start_nodes(graph, cp, head_writes)
+        untriggered: list[str] = []
         for task in snapshot.tasks:
             if task.id in head_writes:
                 continue  # finished, failed or paused: the paths above read its writes
+            if (
+                started_by is not None
+                and task.path[0] == _PULL
+                and started_by.isdisjoint(graph.nodes[task.name].triggers)
+            ):
+                untriggered.append(task.name)
+                continue
             derived_id = f"{head_id}#scheduled:{task.id}"
             if derived_id in steps:
                 raise ValueError(
@@ -817,6 +838,14 @@ class LangGraphCheckpointAdapter:
                 "tasks they would start, so none is reported as scheduled.",
                 unapplied,
             )
+        if untriggered:
+            disclosures.add(
+                "langgraph.untriggered_task",
+                f"checkpoint {cid}: LangGraph lists {len(untriggered)} task(s) that a resume would "
+                f"not start, because nothing just wrote to a trigger of the node "
+                f"({', '.join(sorted(untriggered))}); none is reported as scheduled.",
+                len(untriggered),
+            )
         packets = self._send_packets(graph, cp)
         unknown = sorted(
             {
@@ -839,6 +868,9 @@ class LangGraphCheckpointAdapter:
         # with an empty snapshot that repeats the requested id; only the missing time shows it.
         if snapshot.created_at is None:
             pending = None
+        # The list named a task that would not run, so its length is not what is left to run.
+        if untriggered:
+            pending = None
         # An empty list is checked against the head's writes, here and above, so it needs them.
         if pending == 0 and head_id in writes_not_given:
             pending = None
@@ -855,6 +887,26 @@ class LangGraphCheckpointAdapter:
         ):
             pending = None
         return disclosures, pending
+
+    @staticmethod
+    def _channels_that_start_nodes(
+        graph: Any, cp: dict, head_writes: dict[str, list[tuple[str, Any]]]
+    ) -> set[str] | None:
+        """The channels whose triggers a resume from ``cp`` looks at, or ``None`` for all of them.
+
+        A run starts only the nodes triggered by the channels the last step updated, which the
+        checkpoint records, and by the input writes still waiting on it, which a resume applies
+        first. ``get_state`` does not use that filter: it also lists a node whose trigger is
+        available without having been written, or that already ran (a join over no nodes, an
+        aggregate with a default value). LangGraph itself starts those when the checkpoint records no update, as
+        after ``update_state``, or when the graph does not filter.
+        """
+        from tracegraph.graph_ref import filters_by_trigger
+
+        updated = cp.get("updated_channels")
+        if not updated or not filters_by_trigger(graph):
+            return None
+        return {*updated, *(channel for channel, _ in head_writes.get(_NULL_TASK_ID, ()))}
 
     @staticmethod
     def _lists_what_would_run(graph: Any) -> bool:

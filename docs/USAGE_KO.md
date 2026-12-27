@@ -768,7 +768,8 @@ step이 됩니다. 끝났는지·실패했는지·멈췄는지는 여전히 chec
   확인한 artifact와 확인하지 않은 artifact가 구분됩니다.
 - **공시만 하는 경우:** 그 checkpoint에 저장됐지만 아직 적용되지 않은 `Command(goto=...)` 입력과,
   그래프에 없는 노드로 가는 `Send` packet은 LangGraph 자신의 답에서 빠지므로 ingest 때 경고로
-  알립니다.
+  알립니다. 반대로 resume해도 시작되지 않을 task(예: 노드가 없는 join 뒤의 노드)가 그 답에 들어 있기도 합니다.
+  이런 task는 step으로 만들지 않고 `langgraph.untriggered_task` gap으로 개수만 남깁니다.
 - **코드가 실행됩니다.** 모듈을 import하므로 top-level 코드가 돌고, checkpoint를 읽는 동안 그래프의
   state callback(schema mapper·validator, reducer, custom channel, managed value, cache-key 함수)이
   실행됩니다. 노드는 실행되지 않습니다. `--graph`를 직접 줄 때만 쓰며 추론하지 않습니다.

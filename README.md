@@ -795,7 +795,8 @@ be told, `pending_tasks` is how many tasks LangGraph lists there, those with a w
 (`check --rule run-complete` reads it).
 A `Command(goto=...)` input saved on that checkpoint but not yet applied, and `Send` packets
 addressed to a node the graph lacks, are left out of LangGraph's own answer; ingest discloses
-both instead.
+both instead. That answer can also name a task a resume would not start, such as a node behind
+a join over no nodes; ingest reports no step for it and counts it as `langgraph.untriggered_task`.
 `--graph` runs code: it imports the module (top-level code runs), and reading the checkpoint
 runs the graph's state callbacks — schema mappers and validators, reducers, custom channels,
 managed values, cache-key functions — though no node runs. It is never inferred.

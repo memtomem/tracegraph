@@ -121,6 +121,8 @@ MALFORMED = [
     (("checkpoint", "channel_values"), {7: True}),
     (("checkpoint", "channel_versions"), 5), (("checkpoint", "channel_versions"), None),
     (("checkpoint", "versions_seen"), 5), (("checkpoint", "versions_seen"), None),
+    (("checkpoint", "updated_channels"), "x"), (("checkpoint", "updated_channels"), [5]),
+    (("checkpoint", "updated_channels"), {}),
     (("checkpoint", "v"), "x"), (("checkpoint", "v"), None), (("checkpoint", "v"), True),
     (("parent_config",), []), (("parent_config",), "x"), (("parent_config",), {}),
     (("parent_config", "configurable"), None), (("parent_config", "configurable"), {}),
@@ -140,6 +142,12 @@ def test_malformed_shape_is_a_value_error(path, value):
     message = str(caught.value)
     assert any(phrase in message for phrase in _BOUNDARY_PHRASES), message
     assert "Input should be" not in message.split(":", 1)[0]  # our wording leads, not pydantic's
+
+
+@pytest.mark.parametrize("value", [DELETE, None, []], ids=["missing", "null", "empty"])
+def test_a_checkpoint_may_record_no_updated_channels(value):
+    changed = _mutated(NEWEST, ("checkpoint", "updated_channels"), value)
+    assert _digest(_ingest(changed)) == BASELINE_DIGEST
 
 
 def test_malformed_parents_on_a_checkpoint_without_parent_config_is_not_a_root():
