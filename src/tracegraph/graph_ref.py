@@ -113,26 +113,11 @@ def load_graph(ref: str) -> Any:
     )
 
 
-def filters_by_trigger(graph: Any) -> bool:
-    """Whether a resume of this graph starts only the nodes whose triggers were just updated.
-
-    LangGraph looks the updated channels up in ``trigger_to_nodes``, which validation fills in. A
-    ``Pregel`` built with ``auto_validate=False`` has an empty map, and its resume starts every node
-    whose trigger is available. Ask the graph itself: ``graph.copy()`` validates the copy.
-    """
-    expected: dict[str, set[str]] = {}
-    for name, node in graph.nodes.items():
-        for trigger in node.triggers:
-            expected.setdefault(trigger, set()).add(name)
-    recorded = getattr(graph, "trigger_to_nodes", None) or {}
-    return {channel: set(names) for channel, names in recorded.items()} == expected
-
-
 def fingerprint(graph: Any) -> str:
     """A ``sha256:`` digest of what decides which tasks the graph schedules from a checkpoint.
 
     Covers each node's trigger channels and input subscription, each channel's name and class,
-    and whether the graph fails ``filters_by_trigger``. It omits everything that does not change the schedule (node code, compile-time
+    and whether ``trigger_to_nodes`` is empty (see below). It omits everything that does not change the schedule (node code, compile-time
     breakpoints, the checkpointer), so the same graph gives the same digest on any machine,
     under any hash seed, and across the LangGraph versions measured (1.2.2 and 1.2.15).
     """
@@ -147,8 +132,9 @@ def fingerprint(graph: Any) -> str:
         },
         "channels": {name: type(channel).__name__ for name, channel in graph.channels.items()},
     }
-    if not filters_by_trigger(graph):
-        # Named only then, so every other graph keeps the digest it had before this was read.
+    if not getattr(graph, "trigger_to_nodes", None):
+        # ``Pregel(auto_validate=False)``: a resume starts every node whose trigger is available,
+        # not only those just triggered. Named only then, so other graphs keep their digest.
         document["filters_by_trigger"] = False
     encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
     return "sha256:" + hashlib.sha256(encoded).hexdigest()

@@ -183,7 +183,8 @@ steps, and no step failed. Neither rule shows that a call succeeded. The answer 
 No number is recorded where LangGraph's list was seen to differ from what it would run: a `Pregel`
 built without `StateGraph` (the functional API included), a graph with a node whose input is
 one value instead of named keys (`StateGraph(int)`), and a graph with a trigger that is set before
-anything wrote to it, such as a join over no nodes (`add_edge([], "b")`). Nor is one recorded for a
+anything wrote to it, such as a join over no nodes (`add_edge([], "b")`). Nor is one recorded when
+the list names a task a resume would not start (`langgraph.untriggered_task`), for a
 thread without a root checkpoint or whose newest one is deleted during ingest, or when nothing is listed although the newest root checkpoint
 holds a task's result that was never applied, as some runs that failed on conflicting parallel
 writes leave it. In Python, the same holds when a saver omits the optional `pending_writes`, which

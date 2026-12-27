@@ -88,7 +88,7 @@ itself then lists the tasks the graph schedules at the newest root checkpoint, t
 ``source=SCHEDULED``. ``get_state`` is used only to enumerate: whether a task finished, failed or
 paused is still read from the checkpoint's own writes, so the paths above are unchanged and the
 two kinds of step can never describe the same task. A listed task that a resume would not start,
-because nothing just wrote to a trigger of its node (``_channels_that_start_nodes``), is counted in a
+because nothing just wrote to a trigger of its node (``_nodes_a_resume_starts``), is counted in a
 disclosure instead of becoming a step.
 
 The answer belongs to the supplied graph. A different graph can schedule different tasks from
@@ -784,18 +784,18 @@ class LangGraphCheckpointAdapter:
             )
 
         head_writes = writes_by_step.get(head_id) or {}
-        started_by = None
+        startable = None
         # A write that was withheld or could not be read may be an input that starts a node.
         if head_id not in writes_not_given and head_id not in writes_malformed:
-            started_by = self._channels_that_start_nodes(graph, cp, head_writes)
+            startable = self._nodes_a_resume_starts(graph, cp, head_writes)
         untriggered: list[str] = []
         for task in snapshot.tasks:
             if task.id in head_writes:
                 continue  # finished, failed or paused: the paths above read its writes
             if (
-                started_by is not None
+                startable is not None
                 and task.path[0] == _PULL
-                and started_by.isdisjoint(graph.nodes[task.name].triggers)
+                and task.name not in startable
             ):
                 untriggered.append(task.name)
                 continue
@@ -833,9 +833,9 @@ class LangGraphCheckpointAdapter:
         if unapplied:
             disclosures.add(
                 "langgraph.unapplied_command_goto",
-                f"checkpoint {cid}: {unapplied} input write(s) (a Command goto) wait to be "
-                "applied when a run resumes from this checkpoint; LangGraph does not list the "
-                "tasks they would start, so none is reported as scheduled.",
+                f"checkpoint {cid}: {unapplied} input write(s) (from a Command) wait to be "
+                "applied when a run resumes from this checkpoint; LangGraph's list does not take "
+                "them into account, so a task they would start may not be reported as scheduled.",
                 unapplied,
             )
         if untriggered:
@@ -889,24 +889,25 @@ class LangGraphCheckpointAdapter:
         return disclosures, pending
 
     @staticmethod
-    def _channels_that_start_nodes(
+    def _nodes_a_resume_starts(
         graph: Any, cp: dict, head_writes: dict[str, list[tuple[str, Any]]]
     ) -> set[str] | None:
-        """The channels whose triggers a resume from ``cp`` looks at, or ``None`` for all of them.
+        """The nodes a resume from ``cp`` considers starting, or ``None`` for all of them.
 
-        A run starts only the nodes triggered by the channels the last step updated, which the
+        A run considers only the nodes triggered by the channels the last step updated, which the
         checkpoint records, and by the input writes still waiting on it, which a resume applies
         first. ``get_state`` does not use that filter: it also lists a node whose trigger is
         available without having been written, or that already ran (a join over no nodes, an
-        aggregate with a default value). LangGraph itself starts those when the checkpoint records no update, as
-        after ``update_state``, or when the graph does not filter.
+        aggregate with a default value). LangGraph considers every node when the checkpoint
+        records no update, as after ``update_state``, or when the graph's own map is empty
+        (``auto_validate=False``). Pass that graph, not a copy: copying fills the map in.
         """
-        from tracegraph.graph_ref import filters_by_trigger
-
         updated = cp.get("updated_channels")
-        if not updated or not filters_by_trigger(graph):
+        nodes_by_trigger = getattr(graph, "trigger_to_nodes", None)
+        if not updated or not nodes_by_trigger:
             return None
-        return {*updated, *(channel for channel, _ in head_writes.get(_NULL_TASK_ID, ()))}
+        channels = {*updated, *(channel for channel, _ in head_writes.get(_NULL_TASK_ID, ()))}
+        return {node for channel in channels for node in nodes_by_trigger.get(channel, ())}
 
     @staticmethod
     def _lists_what_would_run(graph: Any) -> bool:

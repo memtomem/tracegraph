@@ -274,6 +274,7 @@ class ScheduleGraph(BaseModel):
     task. ``None`` means unknown: the artifact was written
     before the field existed, the history has no root checkpoint, LangGraph no longer found that
     checkpoint when asked, the graph is of a kind whose list does not say what LangGraph would run,
+    the list names a task a resume would not start (``langgraph.untriggered_task``),
     or the list is empty although that checkpoint holds a
     task's result that was never applied, or the saver did not say what it holds.
     """

@@ -506,7 +506,7 @@ def test_an_unapplied_goto_input_is_disclosed(saver):
     raw = _ingest(saver, app)
     assert _scheduled(raw) == []
     [warning] = raw.ingest_warnings
-    assert "1 input write(s) (a Command goto) wait to be applied" in warning
+    assert "1 input write(s) (from a Command) wait to be applied" in warning
     assert gap_counts(raw) == {"langgraph.unapplied_command_goto": 1}
 
 
@@ -519,7 +519,7 @@ def test_an_unapplied_goto_send_is_disclosed(saver):
     raw = _ingest(saver, app)
     assert _scheduled(raw) == []
     [warning] = raw.ingest_warnings
-    assert "2 input write(s) (a Command goto)" in warning
+    assert "2 input write(s) (from a Command)" in warning
 
 
 def test_send_packets_to_a_node_the_graph_lacks_are_disclosed(saver):
@@ -1351,6 +1351,7 @@ def test_a_node_a_waiting_command_starts_is_reported(saver, build, value, comman
         app.invoke(command, CONFIG)
     raw = _ingest(saver, app)
     assert (_scheduled(raw), _untriggered(raw)) == (["b"], 0)
+    assert "a task they would start may not be reported" in " ".join(raw.ingest_warnings)
     ran.clear()
     app.invoke(None, CONFIG)
     assert ran == ["b"]
@@ -1384,6 +1385,17 @@ def test_a_graph_that_does_not_filter_by_trigger_reports_every_listed_task(saver
     assert sorted(ran) == ["a", "b"]
 
 
+def test_an_unvalidated_graph_given_its_trigger_map_filters(saver):
+    ran = []
+    given = {"in": ["a"], "total": ["b"], "out": []}
+    app = _pregel(saver, ran, auto_validate=False, trigger_to_nodes=given)
+    app.invoke(1, CONFIG)
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == ([], 1)
+    app.invoke(None, CONFIG)
+    assert ran == ["a"]
+
+
 def test_a_send_is_reported_whatever_was_updated(saver):
     graph = StateGraph(_State)
     graph.add_node("a", lambda state: Command(goto=[Send("b", {"n": 1})]))
@@ -1394,7 +1406,10 @@ def test_a_send_is_reported_whatever_was_updated(saver):
     with pytest.raises(GraphRecursionError):
         app.invoke({"log": []}, {**CONFIG, "recursion_limit": 1})
     raw = _ingest(saver, app)
-    assert (_scheduled(raw), _untriggered(raw)) == (["b"], 1)  # the Send, not the join
+    assert (_scheduled(raw), _untriggered(raw)) == (["b"], 1)
+    push = next(task.id for task in app.get_state(CONFIG).tasks if task.path[0] == "__pregel_push")
+    step = next(step for step in raw.steps if step.source is StepSource.SCHEDULED)
+    assert step.step_id.endswith(f"#scheduled:{push}")  # the Send, not the join
 
 
 def test_a_task_left_out_of_a_counted_graph_leaves_no_count(saver):
@@ -1529,9 +1544,8 @@ def test_fingerprint_names_a_graph_that_does_not_filter_by_trigger():
     filtering, plain = _pregel(None), _pregel(None, auto_validate=False)
     assert fingerprint(filtering) == PREGEL_DIGEST
     assert fingerprint(plain) != PREGEL_DIGEST
-    # The container that holds the node names decides nothing.
-    filtering.trigger_to_nodes = {k: tuple(v) for k, v in filtering.trigger_to_nodes.items()}
-    assert fingerprint(filtering) == PREGEL_DIGEST
+    given = {"in": ("a",), "total": ("b",), "out": ()}
+    assert fingerprint(_pregel(None, auto_validate=False, trigger_to_nodes=given)) == PREGEL_DIGEST
 
 
 # --- loading the graph reference ---
