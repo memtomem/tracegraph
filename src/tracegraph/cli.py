@@ -1000,11 +1000,15 @@ def _warn_skipped(skipped: list[tuple[Path, str]]) -> None:
     )
 
 
-def _resolves_to(path: Path, target: Path | None) -> bool:
+def _resolves_to(path: Path, target: Path | None, reached: set[tuple[int, int]]) -> bool:
+    """Whether ``path`` is ``target``.
+
+    ``reached`` holds the :func:`_file_identities` of ``target``, asked for once per scan. When it
+    is empty they are asked for again, since one failed lookup must not last for the whole scan.
+    """
     if target is None:
         return False
-    ident = _file_identity(path)
-    if ident is not None and ident == _file_identity(target):
+    if (reached or _file_identities(target)) & _file_identities(path):
         return True
     try:
         return _resolved(path) == target or (
@@ -1027,7 +1031,8 @@ def _beside_out(path: Path, out: Path) -> bool:
     """
     try:
         real, fd = _resolved(path), _descriptor(path)
-        if real == out or (os.stat(path) if fd is None else _fd_stat(fd)).st_nlink < 2:
+        reached = _opened_descriptor(path) or (os.stat(path) if fd is None else _fd_stat(fd))
+        if real == out or reached.st_nlink < 2:
             return True
         here, there = os.stat(real.parent), os.stat(out.parent)
     except (OSError, RuntimeError, ValueError):
@@ -1059,18 +1064,19 @@ def _discover_artifacts(
     linked: list[Path] = []
     try:
         excluded = _resolved(exclude) if exclude is not None else None
+        reached = _file_identities(excluded) if excluded is not None else set()
     except (OSError, RuntimeError) as exc:
         raise typer.BadParameter(f"cannot resolve a path: {_load_reason(exc)}") from exc
     try:
         for p in paths:
             if _is_dir_safe(p):
                 for f in sorted(p.glob("*.json")):
-                    if not _resolves_to(f, excluded):
+                    if not _resolves_to(f, excluded, reached):
                         discovered.append((f, False))
                     elif excluded is not None and not _beside_out(f, excluded):
                         linked.append(f)
             else:
-                if _resolves_to(p, excluded):
+                if _resolves_to(p, excluded, reached):
                     raise typer.BadParameter("--out must not overwrite an input artifact")
                 discovered.append((p, True))
     finally:
@@ -2574,34 +2580,100 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
 
+def _opened_descriptor(path: Path) -> os.stat_result | None:
+    """The regular file behind ``path`` when macOS opens it as a descriptor's node, else ``None``.
+
+    Opening ``/dev/fd/N`` there duplicates descriptor N, so the system itself reads the spelling:
+    ``/DEV/fd/N`` and ``/dev/fd/<N + 2**32>`` are N too (#260). A path is opened only when it is a
+    regular file or a symlink on the device of ``/dev/fd``, or when its lookup fails as macOS
+    misreports a node (``_MISREAD``), so never a pipe or a terminal by name. In 80,000 lookups
+    under load ``stat`` misreported one 17,367 times and ``open`` was never wrong.
+
+    Any other failure to open one is a usage error: the file behind it is unknown, not absent.
+    Closing the duplicate drops the process's POSIX locks on the file; this program takes none.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        node = os.stat(path)
+    except ValueError:
+        return None
+    except OSError as exc:
+        if exc.errno not in _MISREAD:
+            return None
+    else:
+        if not (stat.S_ISREG(node.st_mode) or stat.S_ISLNK(node.st_mode)):
+            return None
+        try:
+            if node.st_dev != os.stat("/dev/fd").st_dev:
+                return None
+        except OSError:  # no /dev/fd to name a descriptor with
+            return None
+    failure = None
+    for mode in (os.O_RDONLY, os.O_WRONLY):  # a node opens only in a mode its descriptor has
+        try:
+            fd = os.open(path, mode | os.O_NONBLOCK | os.O_NOCTTY)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EBADF):  # another mode, or closed
+                failure = exc
+            continue
+        try:
+            found = os.fstat(fd)
+        except OSError as exc:
+            failure = exc
+            break
+        finally:
+            os.close(fd)
+        return found if stat.S_ISREG(found.st_mode) else None
+    if failure is not None:
+        raise typer.BadParameter(f"cannot resolve a path: {_load_reason(failure)}") from failure
+    return None
+
+
+def _file_identities(path: Path) -> set[tuple[int, int]]:
+    """The regular files ``path`` may reach, by each way of asking.
+
+    A caller refuses on any match, so asking the system as well never clears a path.
+    """
+    known = _file_identity(path)
+    found = {known} if known is not None else set()
+    if sys.platform != "darwin":
+        return found
+    try:
+        # missing/../link opens only once "missing" is made, so ask about where it would lead.
+        named = path if os.path.lexists(path) else Path(os.path.realpath(path))
+    except (OSError, ValueError, RecursionError):
+        named = path
+    opened = _opened_descriptor(named)
+    if opened is not None:
+        found.add((opened.st_dev, opened.st_ino))
+    return found
+
+
 def _distinct_paths(inputs: list[Path], outputs: list[Path], *, stdin: bool = False) -> None:
     """Refuse an output that is an input or an earlier output.
 
-    Paths are compared resolved and with ``samefile`` first, so their errors keep their
-    precedence (:func:`_same_path` names the exception), and then by the identity of the file
-    each one reaches (:func:`_file_identity`), which a descriptor alias such as ``/dev/stdin``
-    needs. With ``stdin``, one input was read from ``-``: it has no path, so when stdin is
-    redirected from a regular file that file joins the inputs by device and inode. Either way a
-    hardlink or a symlink to an input is caught too.
+    Paths are compared by the identity of the file each one reaches (:func:`_file_identities`),
+    which a descriptor alias such as ``/dev/stdin`` needs, and then resolved and with ``samefile``
+    (:func:`_same_path`). A match comes first, so a failed lookup cannot replace it. With
+    ``stdin``, one input was read from ``-``: it has no path, so when stdin is redirected from a
+    regular file that file joins the inputs by device and inode. Either way a hardlink or a
+    symlink to an input is caught too.
     """
     if not outputs:
         return
     seen = list(inputs)
-    taken = {ident for path in inputs if (ident := _file_identity(path)) is not None}
+    taken = {ident for path in inputs for ident in _file_identities(path)}
     stdin_file = _stdin_file() if stdin else None
     if stdin_file is not None:
         taken.add((stdin_file.st_dev, stdin_file.st_ino))
     try:
         for output in outputs:
-            for previous in seen:
-                if _same_path(output, previous):
-                    raise typer.BadParameter("output must not overwrite an input or another output")
-            ident = _file_identity(output)
-            if ident is not None and ident in taken:
+            idents = _file_identities(output)
+            if idents & taken or any(_same_path(output, previous) for previous in seen):
                 raise typer.BadParameter("output must not overwrite an input or another output")
             seen.append(output)
-            if ident is not None:
-                taken.add(ident)
+            taken |= idents
     except (OSError, RuntimeError) as exc:
         # Resolving a path can fail on its own (a symlink loop, a name too long to stat); that
         # is a usage error, not a crash a gate would read as FAIL.

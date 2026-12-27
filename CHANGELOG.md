@@ -78,6 +78,12 @@ explicitly.
   a path. The check that refuses to write over an input could then miss it (seen on Python 3.12)
   or refuse a valid command with `cannot resolve a path`. It now also asks the open descriptor.
   Linux was not affected. (#253)
+- **On macOS, an input could also be overwritten through two unusual spellings of a descriptor
+  path**: `/DEV/fd/0`, because the file system ignores case there, and `/dev/fd/4294967296`,
+  because the number is taken modulo 2**32. The check now opens such a path to learn which file is
+  behind it, instead of relying on its spelling. This also covers a descriptor path reached
+  through a chain of links too long to follow by name, which could still be missed while macOS
+  misreported `/dev/fd`. Linux was not affected. (#260)
 
 ## 0.12.0 - 2026-12-26
 
