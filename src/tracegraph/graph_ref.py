@@ -116,10 +116,11 @@ def load_graph(ref: str) -> Any:
 def fingerprint(graph: Any) -> str:
     """A ``sha256:`` digest of what decides which tasks the graph schedules from a checkpoint.
 
-    Covers each node's trigger channels and input subscription, and each channel's name and
-    class. It omits everything that does not change the schedule (node code, compile-time
+    Covers each node's trigger channels and input subscription, each channel's name and class,
+    and whether ``trigger_to_nodes`` is empty (see below). It omits everything that does not change the schedule (node code, compile-time
     breakpoints, the checkpointer), so the same graph gives the same digest on any machine,
-    under any hash seed, and across the LangGraph versions measured (1.2.2 and 1.2.15).
+    under any hash seed, and across the LangGraph versions measured (1.2.2 and 1.2.15). A
+    ``trigger_to_nodes`` passed by hand that contradicts the nodes' own triggers is not covered.
     """
 
     def _channels(value: Any) -> Any:
@@ -132,5 +133,9 @@ def fingerprint(graph: Any) -> str:
         },
         "channels": {name: type(channel).__name__ for name, channel in graph.channels.items()},
     }
+    if not getattr(graph, "trigger_to_nodes", None):
+        # ``Pregel(auto_validate=False)``: a resume starts every node whose trigger is available,
+        # not only those just triggered. Named only then, so other graphs keep their digest.
+        document["filters_by_trigger"] = False
     encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
     return "sha256:" + hashlib.sha256(encoded).hexdigest()

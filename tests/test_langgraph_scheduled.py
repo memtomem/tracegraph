@@ -13,12 +13,14 @@ snapshot, so ``get_state``'s known quirks (LangGraph 1.2.2 reports a node at its
 the newest LangGraph too.
 """
 
+from collections import Counter
 from itertools import pairwise
 import copy
 import hashlib
 import json
 import operator
 import os
+import random
 from pathlib import Path
 import subprocess
 import sys
@@ -28,6 +30,7 @@ from typing import Annotated, TypedDict
 from langgraph.channels import BinaryOperatorAggregate, LastValue, UntrackedValue
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.config import get_config
 from langgraph.errors import GraphRecursionError, InvalidUpdateError
 from langgraph.func import entrypoint
 from langgraph.graph import END, START, StateGraph
@@ -503,7 +506,7 @@ def test_an_unapplied_goto_input_is_disclosed(saver):
     raw = _ingest(saver, app)
     assert _scheduled(raw) == []
     [warning] = raw.ingest_warnings
-    assert "1 input write(s) (a Command goto) wait to be applied" in warning
+    assert "1 input write(s) (from a Command) wait to be applied" in warning
     assert gap_counts(raw) == {"langgraph.unapplied_command_goto": 1}
 
 
@@ -516,7 +519,7 @@ def test_an_unapplied_goto_send_is_disclosed(saver):
     raw = _ingest(saver, app)
     assert _scheduled(raw) == []
     [warning] = raw.ingest_warnings
-    assert "2 input write(s) (a Command goto)" in warning
+    assert "2 input write(s) (from a Command)" in warning
 
 
 def test_send_packets_to_a_node_the_graph_lacks_are_disclosed(saver):
@@ -1210,6 +1213,286 @@ def test_ladybug_round_trip_is_byte_stable_and_stores_the_header(tmp_path, text)
     assert json.loads(stored) == json.loads(src.read_text())["trace"]["trace"]["schedule_graph"]
 
 
+# --- listed tasks a resume would not start (#261) ---
+
+
+UNTRIGGERED = "langgraph.untriggered_task"
+PREGEL_DIGEST = "sha256:3631555f1dc160e0edd4c0f311e54eb7989278bf6a93346b20ae62ba7e98bfa4"
+
+
+def _untriggered(raw):
+    return gap_counts(raw).get(UNTRIGGERED, 0)
+
+
+def _pregel(saver, ran=None, fail=(), **kwargs):
+    """``a`` runs on input; ``b`` subscribes to an aggregate that is available from the start."""
+    ran = [] if ran is None else ran
+
+    def body(name):
+        def run(value):
+            ran.append(name)
+            if name in fail:
+                fail.remove(name)
+                raise KeyboardInterrupt
+            return value
+
+        return run
+
+    return Pregel(
+        nodes={
+            "a": NodeBuilder().subscribe_only("in").do(body("a")).write_to("out"),
+            "b": NodeBuilder().subscribe_only("total").do(body("b")).write_to("other"),
+        },
+        channels={
+            "in": LastValue(int),
+            "out": LastValue(int),
+            "other": LastValue(int),
+            "total": BinaryOperatorAggregate(int, operator.add),
+        },
+        input_channels="in",
+        output_channels="out",
+        checkpointer=saver,
+        **kwargs,
+    )
+
+
+def _empty_join(saver, ran=None, fail=(), a_writes=True, after_a=False, **kwargs):
+    """``START -> a`` (``-> c``), and ``b`` behind a join over no nodes."""
+    ran = [] if ran is None else ran
+
+    def body(name, update):
+        def run(state):
+            ran.append(name)
+            if name in fail:
+                fail.remove(name)
+                raise KeyboardInterrupt
+            return update
+
+        return run
+
+    graph = StateGraph(_State)
+    graph.add_node("a", body("a", {"n": 1} if a_writes else None))
+    graph.add_node("b", body("b", {"n": 2}))
+    graph.add_node("c", body("c", {"n": 3}))
+    graph.add_edge(START, "a")
+    if after_a:
+        graph.add_edge("a", "c")
+    graph.add_edge([], "b")
+    return graph.compile(checkpointer=saver, **kwargs)
+
+
+@pytest.mark.parametrize("build, value", [(_pregel, 1), (_empty_join, {"log": []})],
+                         ids=["aggregate", "empty join"])
+def test_a_finished_run_reports_no_untriggered_task(saver, build, value):
+    ran = []
+    app = build(saver, ran)
+    app.invoke(value, CONFIG)
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == ([], 1)
+    app.invoke(None, CONFIG)
+    assert ran == ["a"]
+    nt = normalize(raw)
+    assert check.evaluate(nt, nt, check.parse_rules(["failures-not-increased"])).verdict == "PASS"
+
+
+def test_only_the_task_a_resume_starts_is_reported(saver):
+    ran = []
+    app = _empty_join(saver, ran, after_a=True, interrupt_before=["c"])
+    app.invoke({"log": []}, CONFIG)
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == (["c"], 1)
+    app.invoke(None, CONFIG)
+    assert ran == ["a", "c"]
+
+
+def test_a_pregel_task_held_at_a_breakpoint_is_reported(saver):
+    ran = []
+    app = _pregel(saver, ran, interrupt_before_nodes=["a"])
+    app.invoke(1, CONFIG)
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == (["a"], 1)
+    app.invoke(None, CONFIG)
+    assert ran == ["a"]
+
+
+def test_a_node_that_already_ran_through_an_empty_join_is_not_reported(saver):
+    # a updates nothing, so LangGraph looks at every node and starts b. Its trigger has a version now.
+    ran = []
+    app = _empty_join(saver, ran, a_writes=False)
+    app.invoke({"log": []}, CONFIG)
+    assert ran == ["a", "b"]
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == ([], 1)
+    app.invoke(None, CONFIG)
+    assert ran == ["a", "b"]
+
+
+def test_after_update_state_the_node_does_run_and_is_reported(saver):
+    ran = []
+    app = _empty_join(saver, ran)
+    app.invoke({"log": []}, CONFIG)
+    app.update_state(CONFIG, None, as_node="a")
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == (["b"], 0)
+    ran.clear()
+    app.invoke(None, CONFIG)
+    assert ran == ["b"]
+
+
+@pytest.mark.parametrize("build, value, command", [
+    (_empty_join, {"log": []}, Command(goto="b")),
+    (_pregel, 1, Command(update={"total": 3})),
+], ids=["goto", "update"])
+def test_a_node_a_waiting_command_starts_is_reported(saver, build, value, command):
+    ran, fail = [], ["b"]
+    app = build(saver, ran, fail)
+    app.invoke(value, CONFIG)
+    with pytest.raises(KeyboardInterrupt):
+        app.invoke(command, CONFIG)
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == (["b"], 0)
+    assert "a task they would start may not be reported" in " ".join(raw.ingest_warnings)
+    ran.clear()
+    app.invoke(None, CONFIG)
+    assert ran == ["b"]
+
+
+@pytest.mark.parametrize("hide", ["withheld", "malformed"])
+def test_an_unreadable_head_write_may_be_that_command(saver, hide):
+    app = _empty_join(saver, fail=["b"])
+    app.invoke({"log": []}, CONFIG)
+    with pytest.raises(KeyboardInterrupt):
+        app.invoke(Command(goto="b"), CONFIG)
+    if hide == "withheld":
+        _without_pending_writes(saver)
+    else:
+        read = saver.list
+        saver.list = lambda *args, **kwargs: (
+            item._replace(pending_writes=[(None, *write[1:]) for write in item.pending_writes])
+            for item in read(*args, **kwargs)
+        )
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == (["b"], 0)
+
+
+def test_a_graph_that_does_not_filter_by_trigger_reports_every_listed_task(saver):
+    ran = []
+    app = _pregel(saver, ran, interrupt_before_nodes=["a"], auto_validate=False)
+    app.invoke(1, CONFIG)
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == (["a", "b"], 0)
+    app.invoke(None, CONFIG)
+    assert sorted(ran) == ["a", "b"]
+
+
+def test_an_unvalidated_graph_given_its_trigger_map_filters(saver):
+    ran = []
+    given = {"in": ["a"], "total": ["b"], "out": []}
+    app = _pregel(saver, ran, auto_validate=False, trigger_to_nodes=given)
+    app.invoke(1, CONFIG)
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == ([], 1)
+    app.invoke(None, CONFIG)
+    assert ran == ["a"]
+
+
+def test_a_send_is_reported_whatever_was_updated(saver):
+    graph = StateGraph(_State)
+    graph.add_node("a", lambda state: Command(goto=[Send("b", {"n": 1})]))
+    graph.add_node("b", _append("b"))
+    graph.add_edge(START, "a")
+    graph.add_edge([], "b")
+    app = graph.compile(checkpointer=saver)
+    with pytest.raises(GraphRecursionError):
+        app.invoke({"log": []}, {**CONFIG, "recursion_limit": 1})
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == (["b"], 1)
+    push = next(task.id for task in app.get_state(CONFIG).tasks if task.path[0] == "__pregel_push")
+    step = next(step for step in raw.steps if step.source is StepSource.SCHEDULED)
+    assert step.step_id.endswith(f"#scheduled:{push}")  # the Send, not the join
+
+
+def test_a_task_left_out_of_a_counted_graph_leaves_no_count(saver):
+    # Another graph wrote the thread and kept ``branch:to:b`` set, so LangGraph lists b.
+    writer = Pregel(
+        nodes={
+            "a": NodeBuilder().subscribe_only("in").do(lambda x: x).write_to("branch:to:b"),
+            "c": NodeBuilder().subscribe_only("branch:to:b").do(lambda x: x).write_to("n"),
+        },
+        channels={"in": LastValue(int), "n": LastValue(int), "branch:to:b": LastValue(int)},
+        input_channels="in",
+        output_channels="n",
+        checkpointer=saver,
+    )
+    writer.invoke(1, CONFIG)
+    ran = []
+    graph = StateGraph(_State)
+    graph.add_node("b", lambda state: ran.append("b"))
+    graph.add_edge(START, "b")
+    app = graph.compile(checkpointer=saver)
+    raw = _ingest(saver, app)
+    assert (_scheduled(raw), _untriggered(raw)) == ([], 1)
+    assert raw.trace.schedule_graph.pending_tasks is None
+    assert _verdict(raw) == "INSUFFICIENT_EVIDENCE"
+    app.invoke(None, CONFIG)
+    assert ran == []
+
+
+def _random_graph(rng, ran):
+    names = "abcd"
+    graph = StateGraph(_State)
+    for name in names:
+        kind, target = rng.choice(["n", "n", "none", "send", "goto", "ask"]), rng.choice(names)
+
+        def body(state, name=name, kind=kind, target=target):
+            ran.append((name, get_config()["metadata"]["langgraph_step"]))
+            if kind == "ask":
+                interrupt("q")
+            return {
+                "none": None,
+                "send": Command(goto=[Send(target, {"log": []})]),
+                "goto": Command(goto=target),
+            }.get(kind, {"log": [name]})
+
+        graph.add_node(name, body, defer=rng.random() < 0.2)
+    graph.add_edge(START, rng.choice(names))
+    for _ in range(rng.randint(0, 3)):
+        graph.add_edge(rng.choice(names), rng.choice(names))
+    graph.add_edge([], rng.choice(names))
+    if rng.random() < 0.5:
+        graph.add_edge(rng.sample(names, 2), rng.choice(names))
+    return graph.compile(checkpointer=InMemorySaver(), interrupt_before=rng.sample(names, rng.randint(0, 2)))
+
+
+def test_scheduled_steps_are_what_a_resume_starts():
+    left_out = 0
+    for seed in range(150):
+        rng, ran = random.Random(seed), []
+        app = _random_graph(rng, ran)
+        try:
+            app.invoke({"log": []}, {**CONFIG, "recursion_limit": rng.randint(1, 4)})
+        except GraphRecursionError:
+            pass
+        if rng.random() < 0.2:
+            app.update_state(CONFIG, {"log": []}, as_node=rng.choice("abcd"))
+        head = app.checkpointer.get_tuple(CONFIG)
+        recorded = {write[0] for write in head.pending_writes}
+        paused = Counter(t.name for t in app.get_state(CONFIG).tasks if t.id in recorded)
+        raw = _ingest(app.checkpointer, app)
+        left_out += _untriggered(raw)
+        ran.clear()
+        app.interrupt_before_nodes = []
+        try:
+            app.invoke(None, {**CONFIG, "recursion_limit": 1})
+        except GraphRecursionError:
+            pass
+        started = Counter(name for name, step in ran if step == head.metadata["step"] + 1)
+        # A paused task has its own step; a resume starts it again, one that finished it does not.
+        assert not Counter(_scheduled(raw)) - started, seed
+        assert not started - Counter(_scheduled(raw)) - paused, seed
+    assert left_out > 30
+
+
 # --- the fingerprint ---
 
 
@@ -1254,6 +1537,15 @@ def test_fingerprint_tracks_the_schedule_and_nothing_else():
     rewired = _linear("a", "b").compile()
     rewired.nodes["b"].triggers = ["n"]
     assert fingerprint(rewired) != base
+
+
+def test_fingerprint_names_a_graph_that_does_not_filter_by_trigger():
+    # The digest this graph had at e49cce1: a graph that filters keeps it.
+    filtering, plain = _pregel(None), _pregel(None, auto_validate=False)
+    assert fingerprint(filtering) == PREGEL_DIGEST
+    assert fingerprint(plain) != PREGEL_DIGEST
+    given = {"in": ("a",), "total": ("b",), "out": ()}
+    assert fingerprint(_pregel(None, auto_validate=False, trigger_to_nodes=given)) == PREGEL_DIGEST
 
 
 # --- loading the graph reference ---

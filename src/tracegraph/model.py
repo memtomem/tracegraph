@@ -274,6 +274,7 @@ class ScheduleGraph(BaseModel):
     task. ``None`` means unknown: the artifact was written
     before the field existed, the history has no root checkpoint, LangGraph no longer found that
     checkpoint when asked, the graph is of a kind whose list does not say what LangGraph would run,
+    the list names a task a resume would not start (``langgraph.untriggered_task``),
     or the list is empty although that checkpoint holds a
     task's result that was never applied, or the saver did not say what it holds.
     """
@@ -305,6 +306,7 @@ CAPTURE_GAP_CODES = frozenset(
         "langgraph.undecided_interrupt",
         "langgraph.undecodable_send_packets",
         "langgraph.unknown_send_target",
+        "langgraph.untriggered_task",
         "otlp.foreign_trace_link",
         "otlp.graph_parent_by_timing",
         "otlp.graph_parent_fallback",
@@ -326,7 +328,8 @@ HEURISTIC_EDGE_GAP_CODES = frozenset({"otlp.graph_parent_by_timing", "otlp.graph
 #: The gaps that say a step may be missing from the artifact: a failed or paused task whose write
 #: could not be read, a task the supplied graph would schedule but that could not be listed, a span
 #: a link names that the export lacks, or one another span names as its parent. A link that names no trace is classed here too: it may
-#: name such a missing span. ``check`` and the token and cost deltas of ``analyze`` read this set.
+#: name such a missing span. ``langgraph.untriggered_task`` is not here: a resume would not start
+#: that task, so no step is missing. ``check`` and the token and cost deltas of ``analyze`` read this set.
 STEP_OMITTING_GAP_CODES = frozenset(
     {
         "langgraph.malformed_pending_writes",
