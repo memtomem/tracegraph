@@ -119,7 +119,8 @@ def fingerprint(graph: Any) -> str:
     Covers each node's trigger channels and input subscription, each channel's name and class,
     and whether ``trigger_to_nodes`` is empty (see below). It omits everything that does not change the schedule (node code, compile-time
     breakpoints, the checkpointer), so the same graph gives the same digest on any machine,
-    under any hash seed, and across the LangGraph versions measured (1.2.2 and 1.2.15).
+    under any hash seed, and across the LangGraph versions measured (1.2.2 and 1.2.15). A
+    ``trigger_to_nodes`` passed by hand that contradicts the nodes' own triggers is not covered.
     """
 
     def _channels(value: Any) -> Any:

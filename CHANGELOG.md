@@ -65,8 +65,8 @@ explicitly.
   node behind a join over no nodes, or one that subscribes to an aggregate with a default value. A run
   starts only the nodes triggered by the channels the last step updated or by input still waiting to
   be applied, and ingest now applies the same condition. The task is counted as the new capture gap `langgraph.untriggered_task`, which does
-  not mean that a step is missing. Where the checkpoint
-  records no updated channel (as after `update_state`) or its writes cannot be read, the step is kept.
+  not mean that a step is missing. Where the graph has
+  no trigger map (`auto_validate=False`), the checkpoint records no updated channel (as after `update_state`) or its writes cannot be read, the step is kept.
   Artifacts of such runs change, and with them their `artifact_digest`; **releases up to 0.12.0 do not
   know the code, so their `check` may answer `INSUFFICIENT_EVIDENCE`**. No `pending_tasks` is
   recorded when a task is left out, so `run-complete` no longer fails for one. The graph fingerprint
