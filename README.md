@@ -179,7 +179,8 @@ A run paused on purpose fails too when LangGraph lists the held task, as it does
 so do not select the rule for such runs. `PASS` does not say that the last call returned or that no step failed. A graph
 whose last node finishes exactly at the recursion limit raises `GraphRecursionError` with nothing
 left to run. `failures-not-increased` does not catch that either: it compares the errors recorded on
-steps, and no step failed. Neither rule shows that a call succeeded. The answer belongs to the graph you passed.
+steps, and no step failed. Neither rule shows that a call succeeded. The answer belongs to the graph you passed:
+with one that lacks the waiting node, a stopped run can pass, so pass the graph that ran the thread.
 No number is recorded where LangGraph's list was seen to differ from what it would run: a `Pregel`
 built without `StateGraph` (the functional API included), a graph with a node whose input is
 one value instead of named keys (`StateGraph(int)`), and a graph with a trigger that is set before
