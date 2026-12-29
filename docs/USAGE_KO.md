@@ -228,7 +228,7 @@ LangGraph의 목록이 실제로 실행할 task와 다른 것이 확인된 그�
 PASS는 마지막 호출이 정상 반환했거나 실패한 step이 없다는 뜻이 아닙니다. 마지막 노드가 recursion limit에 딱 맞춰
 끝나면 `GraphRecursionError`가 나도 남은 task는 없습니다. `failures-not-increased`도 이 경우는 잡지 못합니다.
 step에 기록된 오류를 비교하는데 실패한 step이 없기 때문입니다. 두 규칙 모두 호출이 성공했음을 보여 주지는 않습니다. 답은 넘긴
-그래프를 기준으로 합니다.
+그래프를 기준으로 합니다. 멈춰 있는 노드가 없는 다른 그래프를 넘기면 멈춘 실행도 PASS가 될 수 있으니, 그 thread를 실행한 그래프를 넘기세요.
 
 `--json-out` 보고서는 `tracegraph.check` v1(`contracts/check-report.schema.json`)이며 두 입력의
 정규화 artifact digest와 규칙 id·버전·인자를 담습니다.

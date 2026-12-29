@@ -6,84 +6,131 @@ The **artifact** schema version and the **report**/**review-candidate** JSON sch
 separate contracts from this version number; changes to any of them are called out
 explicitly.
 
-## Unreleased
+## 0.13.0 - 2026-12-29
+
+### Before you upgrade
+
+Compared with 0.12.0 on the same input:
+
+- **Releases up to 0.12.0 cannot read an artifact in which `ingest --graph` now records
+  `schedule_graph.pending_tasks`** (#205). It has schema version 10. 0.12.0 refuses such a file:
+  exit 1 from `validate`, exit 2 from `inspect`, `analyze` and `check`. In a directory, `query`,
+  `summarize` and `export-review-candidates` skip it with a warning and can still exit 0, unless
+  `--strict` is given. Upgrade every place that reads these artifacts before the place that writes
+  them.
+- **The same LangGraph run then has another `artifact_digest`** (#205). So has a run for which
+  `ingest --graph` now leaves out a scheduled step (#261), whose artifact keeps its schema version.
+  Ingest both sides again before comparing digests.
+- **`check --rule topology-unchanged:shape` can answer `FAIL` for one unchanged run** (#261) when
+  the baseline artifact is from 0.12.0 and this version leaves out its scheduled step. Ingest the
+  baseline again.
+- **`check --rule failures-not-increased` can answer `PASS` or `FAIL` where such a step made it
+  insufficient** (#261). Use one version on these artifacts: 0.12.0 does not know their new capture
+  gap, `langgraph.untriggered_task`, and can answer `INSUFFICIENT_EVIDENCE` where this version
+  decides.
+- **A checkpoint whose `updated_channels` is neither a list of strings nor null is refused** (#261),
+  with exit 2 from `ingest`, with or without `--graph`. 0.12.0 read it. LangGraph itself writes no
+  such value.
+- **For a `Pregel` with an empty `trigger_to_nodes`, as `auto_validate=False` leaves it unless one
+  is passed, `topology-unchanged:shape` is insufficient between an artifact of 0.12.0 and one of
+  this version** (#261), because the graph's fingerprint changed. Ingest both sides again.
+- **`check --rule pattern-not-increased:<preset>` can answer `FAIL` or `PASS`, exit 1 or 0, where it
+  answered `INSUFFICIENT_EVIDENCE`, exit 3** (#243). A CI job that let exit 3 through can now fail
+  on an increase, and one that stopped on exit 3 can now pass. An answer that was already `PASS` or
+  `FAIL` stays. One that stays insufficient can list fewer `reasons` in the JSON report, and
+  `coverage.traces_may_hide_matches` in the `summarize --out` report can go down.
+- **`analyze --baseline --json-out` can hold an empty `pattern_count_deltas` and only `null` in
+  `metric_deltas`** (#256), when a step may be missing from either trace. A script that reads
+  `pattern_count_deltas["error"]` must allow for the missing key; do not read it as 0.
+- **`inspect`, `explain`, `query --explain`, `analyze` and the incident memo print a new warning for
+  a trace with a capture gap that may omit a step** (#242), other than `otlp.missing_span_parent`,
+  which they already reported. `query --explain` repeats it under each match. `explain` and `query
+  --explain` then say "no recorded causes" instead of calling a step a root. This matters to a
+  script that compares their text.
+- **An older copy of `contracts/check-report.schema.json` refuses a report that selects
+  `run-complete`** (#205). Update the copy before selecting the rule.
 
 ### Added
 
 - **`check --rule run-complete` says whether a LangGraph run had anything left to run.** It passes
   when nothing was left, fails when a task was (the recursion limit, a killed process, a breakpoint,
-  `interrupt()`, an exception), and is insufficient when the artifact does not record it. It is
-  opt-in, judges the current run alone, and needs an artifact ingested with `--graph` by this
-  release. `PASS` does not mean that the last call returned normally. The check report stays
-  version 1, but an older copy of `contracts/check-report.schema.json` refuses a report that selects
-  this rule, because it does not know the `rule_id`. (#205)
+  `interrupt()`, an exception), and is insufficient when the artifact does not record it, or records
+  none left while a capture gap could hide one. It is opt-in and needs an artifact ingested with
+  `--graph` by this release. It judges the current run alone, but `check` still requires a
+  `--baseline`. **Give `--graph` the graph that ran the thread**: the answer is for that graph, and
+  another one can turn a stopped run into `PASS`. `PASS` does not mean that the last call returned
+  normally. The check report stays version 1, but an older copy of
+  `contracts/check-report.schema.json` refuses a report that selects this rule, because it does not
+  know the `rule_id`. (#205)
 
 ### Changed
 
-- **`ingest --graph` writes artifact version 10**, which adds `schedule_graph.pending_tasks`: how many
-  tasks LangGraph lists at the newest root checkpoint. **Releases up to 0.12.0 refuse such an artifact**,
-  and its `artifact_digest` differs from the one they gave for the same run: ingest both sides again
-  before comparing digests. No number is recorded for a thread without a root checkpoint or
-  that loses its newest one during ingest, a
-  `Pregel` built without `StateGraph`, a graph with a node whose input is one value instead of
-  named keys, or a graph with a trigger that is set before anything wrote to it (a join over no
-  nodes), nor when nothing is listed although a task's result was never applied or the saver
-  omits `pending_writes`; those artifacts, artifacts ingested without `--graph` and
-  existing files keep their version and bytes. The topology rules of `check` compare the
-  graphs and ignore the number, so `topology-unchanged:shape` can still compare an old artifact with
-  a new one. (#205)
-- **`analyze --baseline` gives no pattern count, token, cost or duration difference when a step may be
-  missing from either trace.** A step lost from the export used to read as a fixed failure or as
+- **`ingest --graph` writes artifact version 10**, which adds `schedule_graph.pending_tasks`: how
+  many tasks LangGraph lists at the newest root checkpoint. **Releases up to 0.12.0 refuse such an
+  artifact**, and its `artifact_digest` differs from the one they gave for the same run: ingest both
+  sides again before comparing digests. No number is recorded for a thread without a root checkpoint
+  or that loses its newest one during ingest, a `Pregel` built without `StateGraph`, a graph with a
+  node whose input is one value instead of named keys, or a graph with a trigger that is set before
+  anything wrote to it (a join over no nodes), nor when nothing is listed although a task's result
+  was never applied or the saver omits `pending_writes`; those artifacts keep their version, and
+  also their bytes unless #261 below changes them. Artifacts ingested without `--graph` and existing
+  files keep both. The topology rules of `check` compare the graphs and ignore the number, so by
+  itself it does not stop `topology-unchanged:shape` from comparing an old artifact with a new one;
+  #261 below can. (#205)
+- **`analyze --baseline` gives no pattern count, token, cost or duration difference when a step may
+  be missing from either trace.** A step lost from the export used to read as a fixed failure or as
   saved tokens. The text says "unavailable"; in the JSON report `metric_deltas` holds `null` and
-  `pattern_count_deltas` is empty, so **a script that reads a preset from it must allow for a missing
-  key**. Topology and behavior changes are still listed, marked as covering the recorded steps
-  only. This applies to every capture gap that means a step may be missing, and to codes this
+  `pattern_count_deltas` is empty, so **a script that reads a preset from it must allow for a
+  missing key**. Topology and behavior changes are still reported, marked as covering the recorded
+  steps only. This applies to every capture gap that means a step may be missing, and to codes this
   version does not know; `otlp.missing_span_parent` is refused as before. The report schema version
   and exit codes do not change. (#256)
-- **`check` and `summarize` treat a match as possibly hidden only when one could exist.** An
-  unknown kind, name, status or message used to count when it could satisfy one step of a preset,
-  even if no recorded step could satisfy another. It now counts only on a causal path that would
-  match as a whole. `check --rule pattern-not-increased:<preset>` can therefore answer `PASS` or
-  `FAIL` where it answered `INSUFFICIENT_EVIDENCE` (exit 0 or 1 instead of 3), so **a CI job can
-  newly fail** on an increase that such an unknown in the baseline used to excuse. `PASS` and
-  `FAIL` answers do not change. The example LangGraph run without a failure, compared with itself,
-  passes for all nine presets, where five were insufficient. "May hide matches" in `summarize`
-  can go down. (#243)
+- **`check` and `summarize` count an unknown field as hiding a match only when a match could
+  exist.** An unknown kind, name, status or message used to count when it could satisfy one step of
+  a preset, even if no recorded step could satisfy another. It now counts only on a causal path that
+  would match as a whole. A capture gap that may hide a step or a failure still counts for every
+  preset. `check --rule pattern-not-increased:<preset>` can therefore answer `PASS` or `FAIL` where
+  it answered `INSUFFICIENT_EVIDENCE` (exit 0 or 1 instead of 3), so **a CI job can newly fail** on
+  an increase that such an unknown in the baseline used to excuse. `PASS` and `FAIL` answers do not
+  change. The example LangGraph run without a failure, compared with itself, passes for all nine
+  presets, where five were insufficient. "May hide matches" in `summarize` can go down. (#243)
 - **`inspect`, `explain`, `query --explain`, `analyze` and the incident memo say that a step may be
-  missing for every capture gap that means it.** They all reported only spans kept without a
-  missing parent (`otlp.missing_span_parent`), though six other codes, and any code a newer release
-  may add, can leave `check` with `INSUFFICIENT_EVIDENCE` for the same reason. One more line now
-  names those, in the `warnings` of `analyze --json-out` too. The memo counts codes it does not
-  know instead of naming them. On such a trace, `explain` and `query --explain` say "no recorded
-  causes" where they called the step a root. Output for other traces and exit codes are
-  unchanged. (#242)
+  missing for every capture gap that means it.** They all reported only spans kept without a missing
+  parent (`otlp.missing_span_parent`), though six other codes, and any code a newer release may add,
+  can leave `check` with `INSUFFICIENT_EVIDENCE` for the same reason. A new warning names those,
+  under each match in `query --explain`, in the `warnings` of `analyze --json-out` too. The memo
+  counts codes it does not know instead of naming them. On such a trace, `explain` and `query
+  --explain` say "no recorded causes" where they called the step a root. Output for other traces and
+  exit codes are unchanged. (#242)
 
 ### Fixed
 
 - **`ingest --graph` no longer reports a scheduled step for a task that a resume would not start.**
-  LangGraph's `get_state` lists a node whose trigger is available although nothing just wrote to it: a
-  node behind a join over no nodes, or one that subscribes to an aggregate with a default value. A run
-  starts only the nodes triggered by the channels the last step updated or by input still waiting to
-  be applied, and ingest now applies the same condition. The task is counted as the new capture gap `langgraph.untriggered_task`, which does
-  not mean that a step is missing. Where the graph has
-  no trigger map (`auto_validate=False`), the checkpoint records no updated channel (as after `update_state`) or its writes cannot be read, the step is kept.
-  Artifacts of such runs change, and with them their `artifact_digest`; **releases up to 0.12.0 do not
-  know the code, so their `check` may answer `INSUFFICIENT_EVIDENCE`**. No `pending_tasks` is
-  recorded when a task is left out, so `run-complete` no longer fails for one. The graph fingerprint
-  changes only for a `Pregel` whose `trigger_to_nodes` is empty (`auto_validate=False`). A checkpoint whose
+  LangGraph's `get_state` lists a node whose trigger is available although nothing just wrote to it:
+  a node behind a join over no nodes, or one that subscribes to an aggregate with a default value.
+  Apart from `Send` tasks, which are always kept, a run starts only the nodes triggered by the
+  channels the last step updated or by input still waiting to be applied, and ingest now applies the
+  same condition. The task is counted as the new capture gap `langgraph.untriggered_task`, which
+  does not mean that a step is missing. Where the graph has no trigger map (`auto_validate=False`),
+  the checkpoint records no updated channel (as after `update_state`) or its writes cannot be read,
+  the step is kept. An artifact from which a step is left out changes, and with it its
+  `artifact_digest`; **releases up to 0.12.0 do not know the code, so their `check` may answer
+  `INSUFFICIENT_EVIDENCE`**. No `pending_tasks` is recorded when a task is left out, so
+  `run-complete` is insufficient there. The graph fingerprint changes only for a `Pregel` whose
+  `trigger_to_nodes` is empty, which changes the digest of its artifacts too. A checkpoint whose
   `updated_channels` is neither a list of strings nor null is refused, without `--graph` too. (#261)
 - **On macOS, an input could be overwritten when it was named by a descriptor path** such as
   `/dev/stdin` or `/dev/fd/3`, e.g. `tracegraph analyze /dev/stdin --json-out input.json <
-  input.json`. While other processes look up `/dev/fd`, macOS can fail or misreport `stat` on such
-  a path. The check that refuses to write over an input could then miss it (seen on Python 3.12)
-  or refuse a valid command with `cannot resolve a path`. It now also asks the open descriptor.
-  Linux was not affected. (#253)
+  input.json`. While other processes look up `/dev/fd`, macOS can fail or misreport `stat` on such a
+  path. The check that refuses to write over an input could then miss it (seen on Python 3.12) or
+  refuse a valid command with `cannot resolve a path`. It now finds the open descriptor without
+  relying on that `stat`. Linux was not affected. (#253)
 - **On macOS, an input could also be overwritten through two unusual spellings of a descriptor
-  path**: `/DEV/fd/0`, because the file system ignores case there, and `/dev/fd/4294967296`,
-  because the number is taken modulo 2**32. The check now opens such a path to learn which file is
-  behind it, instead of relying on its spelling. This also covers a descriptor path reached
-  through a chain of links too long to follow by name, which could still be missed while macOS
-  misreported `/dev/fd`. Linux was not affected. (#260)
+  path**: `/DEV/fd/0`, because the file system ignores case there, and `/dev/fd/4294967296`, because
+  the number is taken modulo 2**32. The check now opens such a path to learn which file is behind
+  it, instead of relying on its spelling. This also covers a descriptor path reached through a chain
+  of links too long to follow by name, which could still be missed while macOS misreported
+  `/dev/fd`. Linux was not affected. (#260)
 
 ## 0.12.0 - 2026-12-26
 
